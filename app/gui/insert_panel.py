@@ -63,10 +63,10 @@ class InsertPanel(QWidget):
     casesRequested = Signal()
     quoteRequested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, *, horizontal: bool = False) -> None:
         super().__init__()
         self.setObjectName("insertPanel")
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self) if horizontal else QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 
@@ -93,10 +93,10 @@ class TemplatesPanel(QWidget):
     importRequested = Signal()
     exportRequested = Signal(str)
 
-    def __init__(self) -> None:
+    def __init__(self, *, horizontal: bool = False) -> None:
         super().__init__()
         self.setObjectName("templatesPanel")
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self) if horizontal else QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 

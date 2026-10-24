@@ -15,7 +15,7 @@ if [[ "$APP_VERSION" != "$PYPROJECT_VERSION" ]]; then
   exit 1
 fi
 
-grep -Fq "Current version: $APP_VERSION" README.md
+grep -Fq "Current release: [$APP_VERSION]" README.md
 grep -Fq "版本：$APP_VERSION" packaging/README_macOS.md
 grep -Fq "版本：$APP_VERSION" packaging/README_windows.md
 grep -Fq "Current app version: **$APP_VERSION**" CLAUDE.md

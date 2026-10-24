@@ -30,7 +30,7 @@ from app.gui.theme import COLOR_ACCENT, COLOR_SELECTED, COLOR_TEXT, ui_font, hea
 logger = get_logger(__name__)
 ROLE = Qt.ItemDataRole.UserRole
 LABELS = {"title": "文稿标题", "section": "章节", "text": "正文", "formula": "公式",
-          "table": "表格", "image": "图片", "list": "列表", "raw": "自定义 LaTeX"}
+          "table": "表格", "image": "图片", "list": "列表", "raw": "自定义 LaTeX", "format": "局部格式"}
 
 
 class StructureBreadcrumb(QLabel):
@@ -292,8 +292,6 @@ class StructureController(QObject):
         self._preview_identity = None
         self.local_preview = False
         self._console_refresh_pending = False
-        window.installEventFilter(self)
-        window.console_button.parentWidget().installEventFilter(self)
         self.page = QWidget()
         self.page.setObjectName("sourceStructurePage")
         layout = QVBoxLayout(self.page)
@@ -335,7 +333,7 @@ class StructureController(QObject):
         self.add_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.add_button)
-        for name, kind in (("章节", "section"), ("小节", "subsection"), ("正文", "text"),
+        for name, kind in (("章节", "section"), ("小节", "subsection"), ("正文", "text"), ("局部格式", "format"),
                            ("公式", "formula"), ("图片…", "image"), ("表格…", "table"),
                            ("列表", "list"), ("自定义 LaTeX", "raw")):
             menu.addAction(name, lambda kind=kind: self.add_block(kind))
@@ -383,12 +381,9 @@ class StructureController(QObject):
         self._console_refresh_pending = False
         if self._closed.is_set() or not self.window.isVisible():
             return
-        main = self.window.console_button
-        visible = main.isVisibleTo(self.window) and main.visibleRegion().contains(main.rect())
-        # Qt can overflow the last toolbar action at large font scales. Keep
-        # one visible fallback, never a duplicate control in the wide layout.
-        fallback = bool(self.window.current_tab() and not self.window.block_mode_action.isChecked() and not visible)
-        self.window.bottom_collapse_button.setVisible(fallback)
+        # The task ribbon and system menu remain reachable at every width;
+        # a second console button would duplicate the explicit Check entry.
+        self.window.bottom_collapse_button.hide()
 
     @staticmethod
     def _button(text, callback, *, checkable=False):
@@ -475,6 +470,8 @@ class StructureController(QObject):
         with QSignalBlocker(self.structure_button), QSignalBlocker(self.code_button):
             self.structure_button.setChecked(self.active)
             self.code_button.setChecked(not self.active)
+        if hasattr(self.window, "formatting"):
+            self.window.formatting.refresh()
 
     def set_active(self, active: bool):
         if not active:
@@ -565,6 +562,8 @@ class StructureController(QObject):
         self.hint.setText(self.snapshot.error if self.snapshot and self.snapshot.error else
                           "正在编辑当前块；保存与编译沿用同一份文稿。" if editing else
                           "竖线连接同一章节内的内容。拖动排序或嵌套；双击编辑；Delete 删除。")
+        if hasattr(self.window, "formatting"):
+            self.window.formatting.refresh()
 
     def _populate(self):
         self._rendered_key = self._snapshot_key
@@ -720,6 +719,8 @@ class StructureController(QObject):
             source = self._current_source()
             self.set_local_preview(True)
             self.local_editor.bind(source, block, self._key())
+            if block.kind == "format":
+                self.window.formatting.load_block(block)
             self.content_stack.setCurrentWidget(self.local_editor)
             self.local_editor.inputs.currentWidget().setFocus()
             self._enable_edits()
@@ -755,7 +756,8 @@ class StructureController(QObject):
             selected = self.selected_block()
             position = selected.end if selected and selected.kind != "title" else self.snapshot.body_end
             snippets = {"section": "\\section{新章节}\n", "subsection": "\\subsection{新小节}\n",
-                        "text": "在这里写正文。\n", "formula": "\\[\nE = mc^2\n\\]\n",
+                        "text": "在这里写正文。\n", "format": "{\\normalfont\\rmfamily\\normalsize 在这里写内容。}\n",
+                        "formula": "\\[\nE = mc^2\n\\]\n",
                         "list": "\\begin{itemize}\n\\item 列表内容\n\\end{itemize}\n",
                         "raw": "% 自定义 LaTeX\n"}
             if kind in {"image", "table"}:

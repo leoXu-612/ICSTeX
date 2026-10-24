@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 from app.core.text_encoding import write_latex_text_atomic
+from app.core.citation_syntax import mask_tex_noncontent
 
 
 FIGURE_PACKAGES = ("graphicx",)
@@ -380,8 +381,23 @@ def hyperlink_snippet(spec: HyperlinkSpec) -> str:
     return f"\\href{{{spec.url}}}{{{spec.text}}}"
 
 
+def _visible_preamble(text: str) -> str:
+    # Formula draft validation calls this repeatedly. Mask only as far as a
+    # real begin-document, not the entire paper; keep original offsets intact.
+    for match in re.finditer(re.escape(BEGIN_DOCUMENT), text):
+        index = match.start() - 1
+        while index >= 0 and text[index] == "\\":
+            index -= 1
+        if (match.start() - index - 1) % 2:
+            continue
+        visible, _issues = mask_tex_noncontent(text[:match.end()])
+        if visible[match.start():] == BEGIN_DOCUMENT:
+            return visible[:match.start()]
+    return mask_tex_noncontent(text)[0]
+
+
 def existing_packages(text: str) -> set[str]:
-    preamble = text.split(BEGIN_DOCUMENT, 1)[0]
+    preamble = _visible_preamble(text)
     packages: set[str] = set()
     for match in PACKAGE_RE.finditer(preamble):
         packages.update(part.strip() for part in match.group(1).split(",") if part.strip())
@@ -408,9 +424,7 @@ def ensure_packages(text: str, packages: tuple[str, ...] | list[str]) -> str:
 
 
 def package_insert_position(text: str) -> int:
-    begin_index = text.find(BEGIN_DOCUMENT)
-    preamble_end = begin_index if begin_index >= 0 else len(text)
-    preamble = text[:preamble_end]
+    preamble = _visible_preamble(text)
 
     matches = list(PACKAGE_RE.finditer(preamble))
     if matches:

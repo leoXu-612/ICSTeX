@@ -208,6 +208,11 @@ class PdfPanel(QWidget):
 
     def _create_pdf_view(self):
         view = QPdfView(self)
+        if sys.platform == "darwin" and QApplication.platformName() == "cocoa":
+            # Cocoa/Qt 6.11 FitToWidth can oscillate between scrollbar and
+            # viewport sizes. Reserve this gutter before attaching the PDF;
+            # leave zoom, scroll values and the render queue unchanged.
+            view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         view.setDocument(self._document)
         view.setPageMode(QPdfView.PageMode.MultiPage)
         view.setZoomMode(QPdfView.ZoomMode.FitToWidth)

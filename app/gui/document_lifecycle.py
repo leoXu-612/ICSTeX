@@ -54,6 +54,8 @@ class DocumentLifecycle:
         editor.sourceTextChanged.connect(window._on_editor_changed)
         editor.imageDropped.connect(window.insert_dropped_images)
         editor.texFilesDropped.connect(window.open_dropped_tex_files)
+        if hasattr(window, "formatting"):
+            window.formatting.register_editor(editor)
         return editor
 
     def apply_editor_font(self, editor: LaTeXEditor) -> None:
@@ -230,6 +232,12 @@ class DocumentLifecycle:
         tab.external_conflict = False
         tab.recovery_pending = False
         tab.recovery_base = None
+        if old_path != path:
+            if tab.project_scope is None or not path.is_relative_to(tab.project_scope):
+                scope = window.selected_project_scope
+                tab.project_scope = scope if scope is not None and path.is_relative_to(scope) else path.parent
+            if tab is window.current_tab():
+                window.project_files.activate_tab_scope(tab)
         window._invalidate_include_cache()
         if tab.manager is None or old_path != path:
             tab.manager = window.create_compile_manager(path)

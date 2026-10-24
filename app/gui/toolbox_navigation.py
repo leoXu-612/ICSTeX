@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QScrollArea,
     QSplitter,
     QStackedWidget,
@@ -19,7 +20,10 @@ from app.gui.theme import COLOR_ACCENT, COLOR_TEXT_MUTED
 
 
 class ToolboxNavigation(QWidget):
-    """Compact vertical navigation for the docked project tools."""
+    """Information pages with three frequent tabs and an explicit overflow menu.
+
+    Logical indices and existing page instances stay stable for controllers.
+    """
 
     currentChanged = Signal(int)
 
@@ -31,15 +35,16 @@ class ToolboxNavigation(QWidget):
         self._buttons: list[QToolButton] = []
         self._pages: list[QWidget] = []
         self._current_index = -1
+        self._rail_update_pending = False
         self.project_splitter: QSplitter | None = None
 
-        layout = QHBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
         self.rail = QWidget()
         self.rail.setObjectName("toolboxRail")
-        self.rail_layout = QVBoxLayout(self.rail)
+        self.rail_layout = QHBoxLayout(self.rail)
         self.rail_layout.setContentsMargins(4, 6, 4, 6)
         self.rail_layout.setSpacing(2)
 
@@ -56,10 +61,18 @@ class ToolboxNavigation(QWidget):
         self.rail_scroll.setWidgetResizable(True)
         self.rail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.rail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.rail_scroll.setFixedWidth(72)
+        self.rail_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.rail_scroll.setWidget(self.rail)
         layout.addWidget(self.rail_scroll)
         layout.addWidget(self.stack, 1)
+        self.more = QToolButton(self.rail)
+        self.more.setObjectName("informationMore")
+        self.more.setText("更多")
+        self.more.setAccessibleName("更多项目信息")
+        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_menu = QMenu(self.more)
+        self.more.setMenu(self.more_menu)
+        self._more_actions = {}
 
     def addTab(
         self,
@@ -71,17 +84,6 @@ class ToolboxNavigation(QWidget):
         section_break: bool = False,
         section_title: str = "",
     ) -> int:
-        if section_break and self._buttons:
-            divider = QFrame()
-            divider.setObjectName("toolboxDivider")
-            divider.setFrameShape(QFrame.Shape.HLine)
-            self.rail_layout.addWidget(divider)
-        if section_title:
-            title = QLabel(section_title)
-            title.setObjectName("toolboxSectionLabel")
-            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.rail_layout.addWidget(title)
-
         index = len(self._pages)
         self._pages.append(widget)
         self.stack.addWidget(widget)
@@ -90,13 +92,13 @@ class ToolboxNavigation(QWidget):
         button.setCheckable(True)
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if index == 0 else Qt.FocusPolicy.ClickFocus)
         button.setAutoExclusive(True)
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         button.setIcon(icon(icon_name, COLOR_TEXT_MUTED, 18))
         button.setIconSize(QSize(18, 18))
         button.setText(text)
         button.setToolTip(tooltip or text)
         button.setMinimumWidth(0)
-        button.setMinimumHeight(48)
+        button.setMinimumHeight(28)
         button.installEventFilter(self)
         self.group.addButton(button, index)
         button.toggled.connect(
@@ -107,6 +109,12 @@ class ToolboxNavigation(QWidget):
         self.rail_layout.addWidget(button)
         self._buttons.append(button)
         self._labels.append(text)
+        if index not in (0, 1, 3):
+            button.hide()
+            action = self.more_menu.addAction(text)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _checked=False, index=index: self.setCurrentIndex(index))
+            self._more_actions[index] = action
         if index == 0:
             self._current_index = 0
             button.setChecked(True)
@@ -114,7 +122,7 @@ class ToolboxNavigation(QWidget):
         return index
 
     def combine_project_panels(self) -> None:
-        """Install files/outline once; keep the nine logical tool identities."""
+        """Install the original project widgets once; keep logical tool identities."""
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setObjectName("projectOutlineSplitter")
         splitter.setChildrenCollapsible(False)
@@ -138,6 +146,7 @@ class ToolboxNavigation(QWidget):
         self.stack.insertWidget(0, splitter)
         self.project_splitter = splitter
         self.stack.setCurrentWidget(splitter)
+        self.setCurrentIndex(self._current_index)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.FocusIn and watched in self._buttons:
@@ -154,7 +163,9 @@ class ToolboxNavigation(QWidget):
         return super().eventFilter(watched, event)
 
     def finish(self) -> None:
+        self.rail_layout.addWidget(self.more)
         self.rail_layout.addStretch(1)
+        self._fit_rail()
         # Keep the rail's children at its position in the outer focus chain.
         # A live proxy would make setTabOrder substitute the selected button.
         self.setFocusProxy(None)
@@ -162,8 +173,23 @@ class ToolboxNavigation(QWidget):
         for button in self._buttons:
             QWidget.setTabOrder(previous, button)
             previous = button
+        QWidget.setTabOrder(previous, self.more)
         if self._buttons:
-            self.setFocusProxy(self._buttons[self.currentIndex()])
+            self.setFocusProxy(self._buttons[self.currentIndex()] if self.currentIndex() in (0, 1, 3) else self.more)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, "more"):
+            # Theme changes reach the parent before its buttons. Measure once
+            # after all child fonts are updated, not using their previous hints.
+            if not self._rail_update_pending:
+                self._rail_update_pending = True
+                QTimer.singleShot(0, self, self._fit_rail)
+
+    def _fit_rail(self):
+        self._rail_update_pending = False
+        self.rail_scroll.setFixedHeight(max(self.rail.minimumSizeHint().height(),
+                                            self.rail.sizeHint().height()) + 2)
 
     def count(self) -> int:
         return len(self._pages)
@@ -178,10 +204,18 @@ class ToolboxNavigation(QWidget):
         self._current_index = index
         page = self.project_splitter if self.project_splitter is not None and index < 2 else self._pages[index]
         self.stack.setCurrentWidget(page)
+        if self.project_splitter is not None and index < 2:
+            for position in range(2):
+                self.project_splitter.widget(position).setVisible(position == index)
         self._buttons[index].setChecked(True)
+        self.more.setText("更多" if index in (0, 1, 3) else self._labels[index] + " ▾")
+        for position, action in self._more_actions.items():
+            action.setChecked(position == index)
         for position, button in enumerate(self._buttons):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if position == index else Qt.FocusPolicy.ClickFocus)
-        self.setFocusProxy(self._buttons[index])
+        self.more.setFocusPolicy(Qt.FocusPolicy.StrongFocus if index not in (0, 1, 3)
+                                else Qt.FocusPolicy.ClickFocus)
+        self.setFocusProxy(self._buttons[index] if index in (0, 1, 3) else self.more)
         if changed:
             self.currentChanged.emit(index)
 

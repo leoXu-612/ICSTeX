@@ -175,6 +175,8 @@ class MainWindow(QMainWindow):
         self.citations = CitationHealthController(self)
         self.materials = MaterialUsageController(self)
         self.workspace = WorkspaceController(self)
+        from app.gui.text_formatting import TextFormattingController
+        self.formatting = TextFormattingController(self)
         self.project_files.install_drop_targets()
         app = QApplication.instance()
         if app is not None and hasattr(app, "ui_scale_manager"):
@@ -434,6 +436,8 @@ class MainWindow(QMainWindow):
         for tab_id, tab in self.tabs.items():
             if tab.path == path:
                 self.editor_tabs.setCurrentIndex(self._index_for_tab_id(tab_id))
+                # Reopening the active tab emits no currentChanged signal.
+                self.project_files.activate_tab_scope(tab)
                 if line:
                     self._jump_to_line(tab.editor, line)
                 return
@@ -897,9 +901,8 @@ class MainWindow(QMainWindow):
         # in the main toolbar. Keep the compatibility action/widget alive.
         self.bottom_collapse_button.hide()
         if hasattr(self, "workspace"):
-            if not self.toolBarBreak(self.workspace.toolbar):
-                self.insertToolBarBreak(self.workspace.toolbar)
-            self.workspace.toolbar.setVisible(has_documents or not source_active)
+            self.workspace.toolbar.hide()
+            self.workspace.bar.setVisible(has_documents or not source_active)
         for action in (
             self.save_action,
             self.save_as_action,
@@ -922,6 +925,8 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "structure"):
             self.structure.sync_view()
+        if hasattr(self, "formatting"):
+            self.formatting.refresh()
 
     def update_welcome_page(self) -> None:
         self.preferences_controller.update_welcome_page()
@@ -969,6 +974,7 @@ class MainWindow(QMainWindow):
 
     def on_current_tab_changed(self, _index: int) -> None:
         tab = self.current_tab()
+        self.project_files.activate_tab_scope(tab)
         self.find_replace_bar.set_editor(tab.editor if tab else None)
         self._sync_pdf_panel_to_active_root()
         self._sync_compile_indicators_to_active_root()
@@ -1252,6 +1258,7 @@ class MainWindow(QMainWindow):
         # Include compatibility callers that construct EditorTab directly.
         if tab.path is not None:
             tab.path = normalize_path(tab.path)
+            self.project_files.remember_tab_scope(tab)
         self.tab_manager.add(tab, title)
 
     def _save_tab(self, tab: EditorTab, path: Path) -> bool:

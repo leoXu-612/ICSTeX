@@ -104,6 +104,12 @@ class WorkspaceController(QObject):
         self.navigation.setMenu(self.menu)
         row = QHBoxLayout()
         row.addWidget(self.title, 1)
+        self.pdf_summary = _SummaryLabel()
+        self.pdf_summary.setAccessibleName("当前PDF状态")
+        row.addWidget(self.pdf_summary, 1)
+        self.export_summary = _SummaryLabel()
+        self.export_summary.setAccessibleName("导出副本状态")
+        row.addWidget(self.export_summary, 1)
         row.addWidget(self.navigation)
         row.addWidget(self.next_button)
         layout = QVBoxLayout(self.bar)
@@ -118,9 +124,12 @@ class WorkspaceController(QObject):
         self.toolbar.setObjectName("workspaceToolbar")
         self.toolbar.setMovable(False)
         self.toolbar.setFloatable(False)
-        self.toolbar.addWidget(self.bar)
+        # The status widget belongs only to QStatusBar, not simultaneously to
+        # a QWidgetAction whose destruction would also own its lifetime.
         window.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         window.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
+        self.toolbar.hide()
+        window.statusBar().insertPermanentWidget(0, self.bar, 1)
         # Refresh QToolBar's cached layout margins after its named style and
         # window placement are final; default-scale startup has no scale event.
         self.toolbar.style().unpolish(self.toolbar)
@@ -130,12 +139,19 @@ class WorkspaceController(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(80)
         self._timer.timeout.connect(self.refresh)
+        window.pdf_panel.export_status.installEventFilter(self)
         window.editor_tabs.currentChanged.connect(self.schedule)
         window.signals.started.connect(self.schedule)
         window.signals.finished.connect(self.schedule)
         window.signals.external_changed.connect(self.schedule)
         window.engine_selector.currentIndexChanged.connect(self.schedule)
         self.refresh()
+
+    def eventFilter(self, watched, event):
+        if watched is self.window.pdf_panel.export_status and event.type() in (
+                QEvent.Type.ShowToParent, QEvent.Type.HideToParent, QEvent.Type.LayoutRequest):
+            self.schedule()
+        return False
 
     def _block(self):
         window = self.window
@@ -250,14 +266,21 @@ class WorkspaceController(QObject):
         name = scope.name if scope else "未选择项目"
         entry = str(root.relative_to(scope)) if root and scope and root.is_relative_to(scope) else "待确认"
         self.title.describe(f"{name} · {'Block' if session else '文档'}：{save_text}")
+        self.pdf_summary.describe(pdf_text)
+        panel = window.pdf_panel
+        export_text = (panel.export_state_label.text().replace("自动导出 · ", "导出副本：", 1)
+                       if not panel.export_status.isHidden() and not session else "导出副本：未开启")
+        self.export_summary.describe(export_text)
+        self.export_summary.setToolTip("\n".join((export_text, panel.export_target_label.toolTip(),
+                                                   panel.export_detail_label.text())))
         self.details.describe(f"入口：{entry}\n保存：{save_text}\n引擎：{engine.display_name}\nPDF：{pdf_text}\n{check_text}")
         self.title.setToolTip(f"{name} · {mode}\n{self.details.full_text}\n{check_text}")
         self._check_text = check_text
         self.next_button.setDefaultAction(action)
         self.next_button.setText(next_text)
         self.next_button.setToolTip("显式执行下一步；不会因状态变化而自动运行。")
-        self.next_button.setVisible(action not in (window.compile_action, window.stop_compile_action,
-            window.block_save_action, window.block_compile_action, window.block_stop_action))
+        self.next_button.hide()  # Status describes; commands have one stable task-bar home.
+        self.navigation.setVisible(session is not None)
         window.status_engine_label.setText(engine.display_name)
 
     @Slot()
@@ -291,8 +314,8 @@ class WorkspaceController(QObject):
             for label, index in (("内容", 0), ("布局", 1), ("素材与来源", 2)):
                 self.menu.addAction(label).triggered.connect(lambda _checked=False, index=index: self._block_navigation(index))
         else:
-            for label, index in (("项目文件", 0), ("章节", 1), ("素材", 3), ("引用", 7),
-                                 ("历史", 4), ("插入图表与公式", 5), ("模板", 6)):
+            for label, index in (("项目文件", 0), ("章节", 1), ("素材", 3), ("引用", 5),
+                                 ("历史", 4), ("标签", 6), ("日志", 7)):
                 self.menu.addAction(label).triggered.connect(lambda _checked=False, index=index: self._source_navigation(index))
         self.menu.addSeparator()
         for action in (window.submission_check_action, window.project_profile_action,

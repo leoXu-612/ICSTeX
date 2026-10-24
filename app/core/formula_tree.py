@@ -16,6 +16,7 @@ render (as their literal LaTeX text) and can be edited in source mode.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 
 
 @dataclass
@@ -50,6 +51,14 @@ class Group(MathNode):
     """An explicit ``{...}`` group: rendered invisibly, exported with braces."""
 
     items: MathSequence = field(default_factory=MathSequence)
+
+
+@dataclass
+class Fence(Group):
+    """A visible paired delimiter with the same editable slot as a group."""
+
+    left: str = r"\left("
+    right: str = r"\right)"
 
 
 @dataclass
@@ -197,6 +206,8 @@ def latex_of(node: MathNode) -> str:
                 parts.append(" ")
             parts.append(piece)
         return "".join(parts)
+    if isinstance(node, Fence):
+        return node.left + latex_of(node.items) + node.right
     if isinstance(node, Group):
         return "{" + latex_of(node.items) + "}"
     if isinstance(node, Frac):
@@ -259,6 +270,7 @@ def parse_math_latex(text: str) -> MathSequence:
 
 
 class _Parser:
+    _delimiter = re.compile(r"\\(left|right)(?![A-Za-z])\s*(\\[{}]|[()[\]|.])")
     def __init__(self, text: str) -> None:
         self.text = text
         self.length = len(text)
@@ -306,6 +318,12 @@ class _Parser:
             while name_end < self.length and self.text[name_end].isalpha():
                 name_end += 1
             name = self.text[name_start:name_end]
+            if name == "left":
+                fenced = self._fenced()
+                if fenced is not None:
+                    node, self.index = fenced
+                    seq.items.append(node)
+                    return
             if name == "frac":
                 numerator, after = self._braced(name_end)
                 denominator, after = self._braced(after)
@@ -369,6 +387,41 @@ class _Parser:
         else:
             seq.items.append(Command(latex=control, display=control))
         self.index = name_start + 1
+
+    def _fenced(self) -> tuple[Fence, int] | None:
+        opening = self._delimiter.match(self.text, self.index)
+        if opening is None:
+            return None
+        index, depth = opening.end(), 1
+        while index < self.length:
+            char = self.text[index]
+            if char == "%":
+                newline = self.text.find("\n", index)
+                if newline < 0:
+                    return None
+                index = newline + 1
+                continue
+            if char == "{":
+                inner, after = self._braced(index)
+                if inner is None:
+                    return None
+                index = after
+                continue
+            if char == "\\":
+                token = self._delimiter.match(self.text, index)
+                if token is not None:
+                    depth += 1 if token[1] == "left" else -1
+                    if depth == 0:
+                        return Fence(self.parse_math(self.text[opening.end():index]),
+                                     opening[0], token[0]), token.end()
+                    index = token.end()
+                    continue
+                if re.match(r"\\(?:left|right)(?![A-Za-z])", self.text[index:]):
+                    return None  # Unsupported delimiters stay in the lossless fallback.
+                index += 2
+            else:
+                index += 1
+        return None
 
     def _parse_script(self, seq: MathSequence, marker: str) -> None:
         argument = self._script_argument(self.index, marker)

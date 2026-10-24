@@ -120,8 +120,12 @@ class SubmissionCheckPanel(QWidget):
 
     def _size_reading_area(self):
         row_height = max(self.tree.sizeHintForRow(0), self.tree.fontMetrics().height())
+        # Header, styled insets and any scrollbar all consume viewport height.
+        # Header+4 alone clips a complete result row at large UI scales.
+        chrome = max(self.tree.header().height() + 2 * self.tree.frameWidth(),
+                     self.tree.height() - self.tree.viewport().height())
         self.splitter.setMinimumHeight(max(80, self.reading.minimumSizeHint().height(),
-                                          self.tree.header().height() + row_height + 4))
+                                          chrome + row_height + 2))
         self.updateGeometry()
         if self.tree.isVisible() and self.tree.currentItem() is not None:
             self.tree.scrollToItem(self.tree.currentItem())

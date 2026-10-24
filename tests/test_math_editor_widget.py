@@ -24,6 +24,43 @@ class MathEditorWidgetTests(TestCase):
     def setUp(self) -> None:
         app()
 
+    def test_paired_brackets_wrap_fill_navigate_and_undo(self):
+        for key, left, right in (("round", "(", ")"), ("square", "[", "]"),
+                                 ("brace", r"\{", r"\}"), ("absolute", "|", "|")):
+            with self.subTest(key=key):
+                widget = MathEditorWidget()
+                self.addCleanup(widget.deleteLater)
+                widget.set_latex("x+1")
+                widget.select_all()
+                widget.insert_structure(key)
+                expected = r"\left" + left + "x+1" + r"\right" + right
+                self.assertEqual(widget.latex(), expected)
+                self.assertEqual(widget.path[-1][0], "group")
+                font, _small, _big, box = widget._paint_layout()
+                self.assertIsNotNone(widget._caret_rect(box, font))
+                widget.undo()
+                self.assertEqual(widget.latex(), "x+1")
+                widget.redo()
+                self.assertEqual(widget.latex(), expected)
+                widget.set_latex("")
+                widget.insert_structure(key)
+                widget.type_key("a")
+                self.assertEqual(widget.latex(), r"\left" + left + "a" + r"\right" + right)
+                widget.cursor_tab()
+                self.assertEqual(len(widget.path), 1)
+
+    def test_fraction_in_fence_has_clearance_and_can_be_hit_tested(self):
+        widget = MathEditorWidget()
+        self.addCleanup(widget.deleteLater)
+        widget.set_latex(r"\left\{\frac{x}{y}\right\}")
+        font, _small, _big, box = widget._paint_layout()
+        fence = box.children[0][0]
+        content = fence.children[0][0]
+        self.assertGreater(fence.h, content.h)
+        self.assertGreater(content.x - fence.x, 5)
+        widget._hit_test(content.x + 1, content.y + content.h / 2)
+        self.assertIsNotNone(widget._caret_rect(box, font))
+
     def test_spaced_text_uses_same_boundaries_for_mouse_and_editing(self):
         from PySide6.QtGui import QFont, QFontMetricsF
         widget = MathEditorWidget()

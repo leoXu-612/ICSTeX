@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import QComboBox, QLabel, QToolBar
+from PySide6.QtWidgets import QComboBox, QLabel, QMenu, QToolBar
 
 from app.core.latex_tools import LaTeXEngine
 from app.gui.icons import icon
@@ -51,6 +51,7 @@ def auto_compile_label(fast_preview: bool) -> str:
 def build_actions(window: "MainWindow") -> None:
     """Build toolbar, menus, and per-action shortcuts on ``window``."""
     toolbar = QToolBar("主工具栏")
+    window.main_toolbar = toolbar
     toolbar.setObjectName("mainToolbar")
     # Its layout was created before the object-name-specific compact QSS matched.
     toolbar.style().unpolish(toolbar)
@@ -61,6 +62,7 @@ def build_actions(window: "MainWindow") -> None:
     window.addToolBar(toolbar)
 
     window.new_project_action = QAction(icon("folder-plus"), "新建项目", window)
+    window.new_project_action.setShortcut(QKeySequence.StandardKey.New)
     window.project_profile_action = QAction("项目配置…", window)
     window.project_checkpoint_action = QAction("创建项目检查点…", window)
     window.restore_checkpoint_action = QAction("从检查点恢复为新目录…", window)
@@ -70,13 +72,15 @@ def build_actions(window: "MainWindow") -> None:
     window.prepare_submission_action = QAction("准备提交（PDF / 可选源码与报告）…", window)
     window.new_action = QAction(icon("file-plus-2"), "新建文档", window)
     window.open_file_action = QAction(icon("folder-open"), "打开文件", window)
+    window.open_file_action.setShortcut(QKeySequence.StandardKey.Open)
     window.open_folder_action = QAction(icon("folder"), "打开文件夹", window)
-    window.toolbox_action = QAction(icon("panel-left"), "项目导航", window)
+    window.toolbox_action = QAction(icon("panel-left"), "项目信息", window)
     window.toolbox_action.setCheckable(True)
-    window.toolbox_action.setToolTip("显示或隐藏项目文件、大纲及写作工具；保留当前选中的面板。")
+    window.toolbox_action.setToolTip("显示或隐藏文件、大纲、资源、历史、引用、标签与日志。写作工具位于顶部。")
     window.save_action = QAction(icon("save"), "保存", window)
     window.save_action.setShortcut(QKeySequence.StandardKey.Save)
     window.save_as_action = QAction(icon("save"), "另存为", window)
+    window.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
     window.export_pdf_action = QAction(icon("save"), "导出 PDF", window)
     window.export_pdf_action.setToolTip("结构与源码视图共用导出：选择位置后导出 PDF，以后正式编译成功会自动更新此文件。旧版 Block 工程或源码/报告交付请用‘准备提交’。")
     window.stop_pdf_update_action = QAction("停止自动更新导出 PDF", window)
@@ -87,6 +91,7 @@ def build_actions(window: "MainWindow") -> None:
     window.reveal_pdf_action = QAction(icon("folder-open"), reveal_text, window)
     window.pdf_search_action = QAction("搜索 PDF", window)
     window.compile_action = QAction(icon("play", "#ffffff"), "正式编译", window)
+    window.compile_action.setShortcut(QKeySequence("Ctrl+Return"))
     window.compile_action.setToolTip("使用原图生成正式 PDF，适合检查排版和导出前核对；不会改变自动预览设置。")
 
     window.auto_compile_action = checked_action(window, "自动编译")
@@ -119,12 +124,14 @@ def build_actions(window: "MainWindow") -> None:
     window.console_action.setToolTip("展开控制台：日志、错误、字数和检查")
     window.word_count_action = QAction(icon("calculator"), "字数统计", window)
     window.sync_pdf_action = QAction(icon("refresh-cw"), "同步 PDF", window)
+    window.sync_pdf_action.setShortcut(QKeySequence("Ctrl+Alt+J"))
     window.sync_pdf_action.setToolTip("把源码光标定位到当前最新的快速预览或正式 PDF；不会额外编译。")
     window.new_window_action = QAction(icon("panels-top-left"), "新窗口", window)
     window.settings_action = QAction(icon("settings"), "设置", window)
     window.find_action = QAction("查找", window)
     window.replace_action = QAction("查找替换", window)
     window.formula_composer_action = QAction("编辑公式", window)
+    window.formula_composer_action.setShortcut(QKeySequence("Ctrl+M"))
     window.formula_composer_action.setToolTip(
         "选中完整公式（$…$、\\(…\\)、\\[…\\]、equation 或 equation*）后打开公式编辑器。"
     )
@@ -146,20 +153,27 @@ def build_actions(window: "MainWindow") -> None:
     engine_index = window.engine_selector.findData(window.current_engine.value)
     window.engine_selector.setCurrentIndex(max(engine_index, 0))
 
-    for action in (window.new_project_action, window.open_file_action, window.save_action):
-        toolbar.addAction(action)
-    toolbar.addSeparator()
+    toolbar.addAction(window.save_action)
     toolbar.addAction(window.compile_action)
     toolbar.addAction(window.stop_compile_action)
     window.auto_compile_toolbar_action = toolbar.addWidget(window.auto_compile_toggle)
     window.engine_toolbar_action = toolbar.addWidget(window.engine_selector)
     window.engine_toolbar_action.setVisible(False)
     toolbar.addAction(window.export_pdf_action)
-    toolbar.addAction(window.sync_pdf_action)
-    toolbar.addSeparator()
-    for action in (window.toolbox_action, window.console_action):
-        toolbar.addAction(action)
-    window.console_button = toolbar.widgetForAction(window.console_action)
+    export_button = toolbar.widgetForAction(window.export_pdf_action)
+    export_menu = QMenu(export_button)
+    for action in (window.export_pdf_action, window.export_project_action,
+                   window.reveal_pdf_action, window.stop_pdf_update_action,
+                   window.prepare_submission_action):
+        export_menu.addAction(action)
+    export_button.setMenu(export_menu)
+    export_button.setPopupMode(export_button.ToolButtonPopupMode.MenuButtonPopup)
+    window.export_pdf_action.setIconText("导出")
+    stop_button = toolbar.widgetForAction(window.stop_compile_action)
+    # QAction.isEnabled() is false while the action is invisible. Hiding the
+    # command itself would prevent it becoming stoppable when a build starts.
+    window.stop_compile_action.enabledChanged.connect(stop_button.setVisible)
+    stop_button.hide()
     compile_button = toolbar.widgetForAction(window.compile_action)
     if compile_button:
         compile_button.setObjectName("primaryAction")
@@ -227,6 +241,7 @@ def build_actions(window: "MainWindow") -> None:
     window.snippets_action.setChecked(window.preferences.snippets)
 
     edit_menu = window.menuBar().addMenu("编辑")
+    window.edit_menu = edit_menu
     edit_menu.addAction(window.find_action)
     edit_menu.addAction(window.replace_action)
     edit_menu.addSeparator()

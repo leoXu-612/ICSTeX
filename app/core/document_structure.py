@@ -11,12 +11,13 @@ import re
 
 from pylatexenc.latexwalker import (
     LatexCharsNode, LatexCommentNode, LatexEnvironmentNode, LatexMacroNode,
-    LatexMathNode, LatexWalkerParseError,
+    LatexMathNode, LatexWalkerParseError, LatexGroupNode,
 )
-from pylatexenc.latex2text import LatexNodes2Text
+from pylatexenc.latex2text import LatexNodes2Text, MacroTextSpec, get_default_latex_context_db
 
 from app.core.latex_parser import make_walker
 from app.core.blocks.latex_escape import LATEX_ESCAPES, escape_latex
+from app.core.format_block import read_format_block
 
 
 HEADINGS = ("part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph")
@@ -29,6 +30,10 @@ KINDS = {"figure": "image", "figure*": "image", "table": "table", "table*": "tab
 # ponytail: bound this experimental outline; larger sources remain editable in
 # the normal editor. Incremental parsing can replace this if measured needed.
 MAX_STRUCTURE_CHARS = 500_000
+_TEXT_CONTEXT = get_default_latex_context_db()
+_TEXT_CONTEXT.add_context_category("icstex-font-text", macros=[
+    MacroTextSpec(name, simplify_repl="%(1)s") for name in ("textrm", "textsf", "texttt")
+], prepend=True)
 
 
 @dataclass(frozen=True)
@@ -86,7 +91,7 @@ def readable_text(text: str) -> str:
     # Presentation only; never write this lossy readable string back to source.
     try:
         # The physical newline after \\\\ is source formatting, not a second break.
-        value = LatexNodes2Text().latex_to_text(re.sub(r"(\\\\)[ \t]*\n", r"\1", text[:2000]))
+        value = LatexNodes2Text(latex_context=_TEXT_CONTEXT).latex_to_text(re.sub(r"(\\\\)[ \t]*\n", r"\1", text[:2000]))
     except (ValueError, RecursionError, LatexWalkerParseError):
         value = text[:2000]
     return re.sub(r"[^\S\n]+", " ", value).strip()
@@ -253,7 +258,8 @@ def parse_structure(source: str) -> Structure:
             if text.strip():
                 raw = any(isinstance(n, (LatexMacroNode, LatexEnvironmentNode)) and lo <= n.pos < hi
                           and (not isinstance(n, LatexMacroNode) or n.macroname not in
-                               {"textbf", "textit", "emph", "cite", "ref", "label", "footnote", "url", "href",
+                               {"textbf", "textit", "emph", "textrm", "textsf", "texttt", "textcolor", "uline", "sout",
+                                "cite", "ref", "label", "footnote", "url", "href",
                                 "\\", "newline", "par", "leavevmode", "textbackslash", "textasciitilde", "textasciicircum",
                                 "#", "$", "%", "&", "_", "{", "}"})
                           for n in pending)
@@ -262,7 +268,14 @@ def parse_structure(source: str) -> Structure:
         pending.clear()
 
     for node in body_nodes:
-        if isinstance(node, LatexMacroNode) and node.macroname in HEADINGS:
+        local_format = (read_format_block(source, node.pos, node.pos + node.len)
+                        if isinstance(node, LatexGroupNode) else None)
+        if local_format:
+            flush()
+            span = local_format.content_start, local_format.content_end
+            flat.append(SourceBlock("format", node.pos, node.pos + node.len,
+                                    _summary(source[span[0]:span[1]]) or "局部格式内容", argument=span))
+        elif isinstance(node, LatexMacroNode) and node.macroname in HEADINGS:
             flush()
             label, argument = _caption(node, source)
             if argument is None:

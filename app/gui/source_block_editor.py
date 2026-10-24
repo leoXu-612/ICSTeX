@@ -276,7 +276,10 @@ class SourceBlockEditor(QScrollArea):
                                (a + delta, b + delta) if a >= edit.end else (a, b)
                                for a, b in self.ranges]
                 self.source = self.source[:edit.start] + edit.text + self.source[edit.end:]
-                self.block = replace(self.block, end=self.block.end + delta)
+                # Title/format arguments grow with live text edits; leaving
+                # their old end offset would shrink a subsequent format scope.
+                self.block = replace(self.block, end=self.block.end + delta,
+                                     argument=self.ranges[0] if self.block.argument is not None else None)
             self.key = self.controller._key()
             if self.is_table:
                 with QSignalBlocker(self.table):

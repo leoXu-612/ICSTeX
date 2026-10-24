@@ -90,7 +90,8 @@ class SourcePanelController(QObject):
     def _restore_project_ratio(self):
         """Restore the user's split after transient height/minimum-size clamps."""
         splitter = self.window.toolbox_navigation.project_splitter
-        if self._welcome or not splitter.isVisible():
+        if (self._welcome or not splitter.isVisible()
+                or not all(splitter.widget(i).isVisible() for i in range(splitter.count()))):
             return
         total = sum(splitter.sizes())
         if total:

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from app.core.formula_tree import (
     BigOp,
     Command,
+    Fence,
     Frac,
     Group,
     MathNode,
@@ -189,7 +190,15 @@ class MathEditorWidget(QWidget):
     def insert_structure(self, key: str) -> None:
         """Insert an empty structure at the cursor (template action)."""
 
-        if key == "fraction":
+        if key in {"round", "square", "brace", "absolute"}:
+            left, right = {"round": ("(", ")"), "square": ("[", "]"),
+                           "brace": (r"\{", r"\}"), "absolute": ("|", "|")}[key]
+            self.commit_pending_command()
+            parts = self._selection_parts()
+            node = Fence(deepcopy(parts[1]) if parts is not None else MathSequence(),
+                         r"\left" + left, r"\right" + right)
+            role = "group"
+        elif key == "fraction":
             node: MathNode = Frac()
             role = "frac_num"
         elif key == "sqrt":
@@ -1275,6 +1284,16 @@ class MathEditorWidget(QWidget):
         if isinstance(node, MathSequence):
             children = [self._measure(item, fm, small_fm, big_fm) for item in node.items]
             return self._sequence_box(children, node)
+        if isinstance(node, Fence):
+            content = self._measure(node.items, fm, small_fm, big_fm)
+            left, right = self._fence_symbols(node)
+            left_width, right_width = fm.horizontalAdvance(left), fm.horizontalAdvance(right)
+            height = max(fm.height(), content.h + 8)
+            top = (height - content.h) / 2
+            box = Box("fence", content.w + left_width + right_width + 12, height,
+                      content.baseline + top, node=node)
+            box.children = [(content, left_width + 6, top)]
+            return box
         if isinstance(node, Group):
             children = [self._measure(item, fm, small_fm, big_fm) for item in node.items.items]
             return self._sequence_box(children, node)
@@ -1382,6 +1401,13 @@ class MathEditorWidget(QWidget):
         for child, dx, dy in box.children:
             self._place(child, x + dx, y + dy)
 
+    @staticmethod
+    def _fence_symbols(node: Fence) -> tuple[str, str]:
+        def display(value, command):
+            value = value.removeprefix(command).strip().replace("\\", "")
+            return "" if value == "." else value
+        return display(node.left, r"\left"), display(node.right, r"\right")
+
     def _draw(self, painter: QPainter, box: Box, font: QFont, small_font: QFont, big_font: QFont) -> None:
         if box.kind == "text":
             painter.setFont(font)
@@ -1402,6 +1428,19 @@ class MathEditorWidget(QWidget):
                 QPointF(box.x + box.children[0][1] - 1, box.y + 1),
                 QPointF(box.x + box.w, box.y + 1),
             )
+        elif box.kind == "fence":
+            metrics = QFontMetricsF(font)
+            left, right = self._fence_symbols(box.node)
+            for symbol, x in ((left, box.x), (right, box.x + box.w - metrics.horizontalAdvance(right))):
+                if not symbol:
+                    continue
+                painter.save()
+                painter.translate(x, box.y)
+                painter.scale(1, box.h / metrics.height())
+                painter.setFont(font)
+                painter.setPen(_TEXT)
+                painter.drawText(QPointF(0, metrics.ascent()), symbol)
+                painter.restore()
         for child, _dx, _dy in box.children:
             # Match the metrics used by _measure; otherwise small slots paint into neighbours.
             child_font = font

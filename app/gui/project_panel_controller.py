@@ -55,7 +55,7 @@ class ProjectPanelController:
     _TEXT = frozenset({"outline", "labels", "references", "completion"})
     _PANEL_DOMAINS = {
         0: {"outline"}, 1: {"outline"}, 3: {"assets", "image_usage"}, 4: {"history"},
-        7: {"references"}, 8: {"labels"},
+        5: {"references"}, 6: {"labels"},
     }
 
     def __init__(self, window: "MainWindow") -> None:

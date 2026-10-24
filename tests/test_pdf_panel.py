@@ -41,6 +41,24 @@ def _write_zoom_pdf(path: Path, *, mixed: bool = False, color=Qt.GlobalColor.red
 
 
 class PdfPanelToolbarTests(TestCase):
+    def test_cocoa_pdf_gutter_survives_view_recreation_without_changing_zoom(self):
+        from app.gui.pdf_panel import QPdfView
+        app = _app()
+        with patch("app.gui.pdf_panel.sys.platform", "darwin"), \
+             patch("app.gui.pdf_panel.QApplication.platformName", return_value="cocoa"):
+            panel = PdfPanel()
+            try:
+                for reset in (False, True):
+                    if reset:
+                        panel._reset_pdf_view()
+                    self.assertEqual(panel._view.verticalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+                    self.assertEqual(panel._view.horizontalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                    self.assertEqual(panel._view.zoomMode(), QPdfView.ZoomMode.FitToWidth)
+            finally:
+                panel.close()
+                panel.deleteLater()
+                app.processEvents()
+
     def test_export_status_wraps_actions_and_preserves_full_path_without_recreating_widgets(self):
         app = _app()
         panel = PdfPanel()

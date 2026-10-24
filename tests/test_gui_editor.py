@@ -449,14 +449,14 @@ class ReadOnlyNavigationShortcutTests(TestCase):
             self.window.run_project_search("navigationneedle", False, False)
             table, row, target, line = self.window.search_panel.table, 0, self.child, 3
         elif name == "diagnostics":
-            self.window.bottom_tabs.setCurrentWidget(self.window.diagnostic_panel)
+            self.window.source_panels.set_console(True, page=self.window.diagnostic_panel)
             self.window.diagnostic_panel.set_diagnostics([
                 Diagnostic("info", "First", "Synthetic", self.main, 3),
                 Diagnostic("info", "Second", "Synthetic", self.child, 3),
             ])
             table, row, target, line = self.window.diagnostic_panel.table, 1, self.child, 3
         else:
-            self.window.bottom_tabs.setCurrentWidget(self.window.error_table)
+            self.window.source_panels.set_console(True, page=self.window.error_table)
             self.window.compile.show_errors(CompileResult(
                 root_file=self.main, output_dir=self.root / "not-built",
                 pdf_file=self.root / "not-built/main.pdf", log_file=self.root / "not-built/main.log",
@@ -2689,6 +2689,96 @@ class GuiEditorTests(TestCase):
             self.assertEqual(tree_root, root)
             window.close()
 
+    def test_switching_uncompiled_child_restores_its_scope_and_root_without_compiling(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first", root / "second"
+            (first / "chapters").mkdir(parents=True)
+            second.mkdir()
+            main, child, other = first / "main.tex", first / "chapters/body.tex", second / "main.tex"
+            main.write_text("\\documentclass{article}\n\\input{chapters/body}\n", encoding="utf-8")
+            child.write_text("% !TEX root = ../main.tex\nChild\n", encoding="utf-8")
+            other.write_text("Other\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(first)
+                window.open_file(child)
+                tab = window.current_tab()
+                tab.editor.moveCursor(QTextCursor.MoveOperation.End)
+                cursor = tab.editor.textCursor().position()
+                with patch.object(window, "create_compile_manager") as create:
+                    window.open_recent_file(other)
+                    window.editor_tabs.setCurrentWidget(tab.editor)
+                    self.assertEqual(window.selected_project_scope, first)
+                    self.assertEqual(Path(window.model.filePath(window.tree.rootIndex())), first)
+                    self.assertEqual(window._compile_root_for_tab(tab), main)
+                    self.assertEqual(tab.editor.textCursor().position(), cursor)
+                    self.assertIsNone(tab.manager)
+                    # Reopening the already active tab must also restore the
+                    # context cleared by the recent-file entry point.
+                    window.open_recent_file(child)
+                    self.assertEqual(window.selected_project_scope, first)
+                    create.assert_not_called()
+                self.assertEqual(child.read_text(encoding="utf-8"), "% !TEX root = ../main.tex\nChild\n")
+            finally:
+                window.close()
+
+    def test_scope_restore_preserves_nested_project_choice_and_cannot_adopt_foreign_target(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, nested, outside = root / "project", root / "project/nested", root / "outside.tex"
+            nested.mkdir(parents=True)
+            main, child = project / "main.tex", nested / "draft.tex"
+            for file in (main, child, outside):
+                file.write_text("Independent source\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(project)
+                window.open_file(main)
+                first = window.current_tab()
+                window.project_files.set_project_root(nested)
+                window.open_file(child)
+                second = window.current_tab()
+                window.editor_tabs.setCurrentWidget(first.editor)
+                self.assertEqual(window.selected_project_scope, project)
+                window.editor_tabs.setCurrentWidget(second.editor)
+                self.assertEqual(window.selected_project_scope, nested)
+                # Lower-level opens used by diagnostics cannot authorize a
+                # project change for a newly encountered external path.
+                window.open_file(outside)
+                self.assertEqual(window.selected_project_scope, nested)
+                self.assertIsNone(window.current_tab().project_scope)
+            finally:
+                window.close()
+
+    def test_save_as_rebinds_scope_only_after_success_and_preserves_original(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first", root / "second"
+            first.mkdir()
+            second.mkdir()
+            source, destination = first / "main.tex", second / "main.tex"
+            source.write_text("Saved source\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(first)
+                window.open_file(source)
+                tab = window.current_tab()
+                with (patch("app.gui.document_lifecycle.write_latex_text_atomic", side_effect=OSError("fixture")),
+                      patch.object(QMessageBox, "warning")):
+                    self.assertFalse(window._save_tab(tab, destination))
+                self.assertEqual(tab.project_scope, first)
+                self.assertEqual(window.selected_project_scope, first)
+                with patch("app.core.compiler.CompileManager.compile_async") as compile_async:
+                    self.assertTrue(window._save_tab(tab, destination))
+                    self.assertEqual(tab.project_scope, second)
+                    self.assertEqual(window.selected_project_scope, second)
+                    self.assertEqual(tab.manager.project_scope, second)
+                    compile_async.assert_not_called()
+                self.assertEqual(source.read_bytes(), destination.read_bytes())
+            finally:
+                window.close()
+
     def test_dropped_tex_opens_tab_without_changing_project_root(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -3060,17 +3150,16 @@ class GuiEditorTests(TestCase):
         self.assertEqual(window.error_table.columnCount(), 3)
         self.assertEqual(window.engine_selector.count(), 4)
         self.assertEqual(window.current_engine, LaTeXEngine.AUTO)
-        self.assertEqual(window.sidebar_tabs.count(), 9)
+        self.assertEqual(window.sidebar_tabs.count(), 8)
         self.assertIsInstance(window.toolbox_navigation, ToolboxNavigation)
         self.assertEqual(window.sidebar_tabs.tabText(0), "文件")
         self.assertEqual(window.sidebar_tabs.tabText(1), "大纲")
         self.assertEqual(window.sidebar_tabs.tabText(2), "项目搜索")
-        self.assertEqual(window.sidebar_tabs.tabText(3), "图片")
+        self.assertEqual(window.sidebar_tabs.tabText(3), "资源")
         self.assertEqual(window.sidebar_tabs.tabText(4), "历史")
-        self.assertEqual(window.sidebar_tabs.tabText(5), "插入")
-        self.assertEqual(window.sidebar_tabs.tabText(6), "模板")
-        self.assertEqual(window.sidebar_tabs.tabText(7), "引用")
-        self.assertEqual(window.sidebar_tabs.tabText(8), "标签")
+        self.assertEqual(window.sidebar_tabs.tabText(5), "引用")
+        self.assertEqual(window.sidebar_tabs.tabText(6), "标签")
+        self.assertEqual(window.sidebar_tabs.tabText(7), "日志")
         self.assertTrue(window.toolbox_navigation.navigationButton(0).isChecked())
         self.assertEqual(window.toolbox_navigation.navigationButton(0).toolTip(), "项目文件")
         self.assertEqual(Path(window.model.filePath(window.tree.rootIndex())), Path.home())
@@ -5594,6 +5683,8 @@ class GuiPdfStateTests(TestCase):
         self.assertFalse(panel.fix_button.isEnabled())
         self.assertIsNone(panel.diagnostics[0].file)
         self.assertIsNone(panel.diagnostics[0].line)
+        self.assertTrue(self.window.bottom_tabs.isHidden())
+        self.window.source_panels.set_console(True, page=panel)
         self.assertIs(self.window.bottom_tabs.currentWidget(), panel)
         # The menu remains available to open M5's review, not to publish an old PDF.
         self.assertNotEqual(self.window.pdf_state.record_for(manager.root_file).freshness, PdfFreshness.CURRENT)

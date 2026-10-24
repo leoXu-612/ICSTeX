@@ -76,10 +76,10 @@ class WritingUiTests(TestCase):
         self.assertEqual(self.window.log_view.toPlainText(), "keep diagnostics")
 
     def test_console_entry_toggles_all_tabs_without_forcing_word_count(self):
-        toolbar = self.window.findChild(QToolBar, "mainToolbar")
+        toolbar = self.window.formatting.ribbon.tabs.widget(3)
         action = self.window.console_action
         self.assertIn(action, toolbar.actions())
-        self.assertNotIn(self.window.word_count_action, toolbar.actions())
+        self.assertIn(self.window.word_count_action, toolbar.actions())
         self.assertEqual(action.text(), "控制台")
         self.assertTrue(action.isCheckable())
         self.assertIs(self.window.bottom_collapse_button.defaultAction(), action)
@@ -124,7 +124,7 @@ class WritingUiTests(TestCase):
         self.assertEqual(editor.textCursor().position(), position)
         self.assertEqual(editor.firstVisibleBlock().blockNumber(), before_line)
 
-    def test_toolbar_labels_scale_with_separate_project_status_row(self):
+    def test_toolbar_labels_scale_with_permanent_project_status(self):
         toolbar = self.window.findChild(QToolBar, "mainToolbar")
         for scale in (1., .9, 1., 1.1, 1.25, 1.5, 1.):
             self.window.set_ui_scale(scale)
@@ -132,13 +132,13 @@ class WritingUiTests(TestCase):
             toggle = self.window.auto_compile_toggle
             self.assertEqual(toggle.height(), round(32 * scale))
             self.assertGreaterEqual(toggle.width(), toggle.sizeHint().width())
-            self.assertTrue(self.window.toolBarBreak(self.window.workspace.toolbar))
-            for action in (self.window.open_file_action, self.window.save_action, self.window.console_action):
+            self.assertTrue(self.window.workspace.toolbar.isHidden())
+            self.assertTrue(self.window.statusBar().isAncestorOf(self.window.workspace.bar))
+            for action in (self.window.save_action, self.window.compile_action):
                 self.assertEqual(toolbar.widgetForAction(action).toolButtonStyle(), Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button = toolbar.widgetForAction(self.window.compile_action)
             self.assertTrue(button.visibleRegion().contains(button.rect()))
             # Compact rows remove unused outer padding, not button hit areas.
             self.assertLessEqual(toolbar.height(), max(toggle.height(), button.height()) + 8)
-            self.assertLessEqual(self.window.workspace.toolbar.height(),
-                                 max(self.window.workspace.bar.height(), round(34 * scale)))
+            self.assertLessEqual(self.window.workspace.bar.height(), self.window.statusBar().height())
         self.assertFalse(self.window.current_tab().editor.highlighter.comment_format.fontItalic())

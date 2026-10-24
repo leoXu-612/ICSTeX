@@ -6,6 +6,7 @@ from app.core.formula_tree import (
     BigOp,
     Command,
     Frac,
+    Fence,
     Group,
     MathSequence,
     Script,
@@ -64,6 +65,17 @@ class ParseRoundTripTests(TestCase):
 
 
 class TreeStructureTests(TestCase):
+    def test_fences_have_editable_groups_and_preserve_source(self):
+        for source in (r"\left(\frac{x+1}{y}\right)", r"\left[ x_2 \right]",
+                       r"\left\{a+\left(b\right)\right\}", r"\left|x\right|",
+                       r"\left ( x \right ]", "\\left(a% \\right)\nb\\right)"):
+            with self.subTest(source=source):
+                node = parse_math_latex(source).items[0]
+                self.assertIsInstance(node, Fence)
+                self.assertEqual(latex_of(node), source)
+        for source in (r"\left(x", r"\left\langle x\right\rangle", r"\left(x% \right)"):
+            self.assertEqual(latex_of(parse_math_latex(source)), source)
+
     def test_frac_parses_typed_nodes(self) -> None:
         tree = parse_math_latex(r"\frac{a+b}{c}")
         frac = tree.items[0]

@@ -591,17 +591,16 @@ def stylesheet(
 
     QWidget#toolboxRail {{
         background: {COLOR_SURFACE_ALT};
-        border-right: 1px solid {COLOR_BORDER_SOFT};
+        border-bottom: 1px solid {COLOR_BORDER_SOFT};
     }}
 
     QToolButton#toolboxNavButton {{
         color: {COLOR_TEXT_MUTED};
         background: transparent;
         border: 0;
-        border-left: 2px solid transparent;
         border-radius: {RADIUS_SMALL}px;
-        padding: 4px 2px;
-        font-size: 10px;
+        padding: 3px 8px;
+        font-size: {typography.body_pt}pt;
         font-weight: 500;
     }}
 
@@ -613,7 +612,6 @@ def stylesheet(
     QToolButton#toolboxNavButton:checked {{
         background: {COLOR_SELECTED};
         color: {COLOR_ACCENT};
-        border-left-color: {COLOR_ACCENT};
         font-weight: 650;
     }}
 
@@ -1050,6 +1048,7 @@ def stylesheet(
 
     QDialog#tableDialog QPushButton,
     QWidget#localBlockEditor QPushButton,
+    QToolBar#writingRibbon QPushButton,
     QWidget#tableOptions QToolButton {{
         min-height: {max(0, minh_compact - 8)}px;
         padding: 3px 10px;
@@ -1057,10 +1056,68 @@ def stylesheet(
     }}
 
     QDialog#tableDialog QLineEdit, QDialog#tableDialog QSpinBox, QDialog#tableDialog QComboBox,
+    QToolBar#writingRibbon QLineEdit, QToolBar#writingRibbon QComboBox,
     QWidget#tableOptions QLineEdit, QWidget#tableOptions QSpinBox, QWidget#tableOptions QComboBox {{
         min-height: {max(0, minh_compact - 8)}px;
         padding: 3px 8px;
         border-radius: 6px;
+    }}
+
+    QToolBar#writingRibbon, QToolBar#textFormatBar {{
+        padding: 0px;
+        spacing: 2px;
+        border: 0px;
+    }}
+    QToolBar#textFormatBar QToolButton {{
+        min-height: {max(0, minh_compact - 10)}px;
+        padding: 2px 8px;
+    }}
+    QToolBar#writingRibbon QLabel, QToolBar#writingRibbon QComboBox,
+    QToolBar#writingRibbon QPushButton, QToolBar#writingRibbon QToolButton {{
+        font-family: {ui_stack};
+        font-size: {typography.toolbar_pt}pt;
+    }}
+    QToolBar#writingRibbon QToolButton, QToolBar#writingRibbon QPushButton {{
+        background: {COLOR_SURFACE};
+        border: 1px solid transparent;
+        border-radius: {metrics.corner_radius}px;
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:hover,
+    QToolBar#writingRibbon QPushButton:enabled:hover {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:pressed,
+    QToolBar#writingRibbon QPushButton:enabled:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:checked {{
+        background: {COLOR_SELECTED};
+        color: {COLOR_ACCENT};
+        border-color: {COLOR_ACCENT};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:checked:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+    QToolBar#writingRibbon QToolButton:focus,
+    QToolBar#writingRibbon QPushButton:focus {{
+        border-color: {COLOR_ACCENT};
+    }}
+    QToolButton#informationMore {{
+        font-size: {typography.body_pt}pt;
+        padding: 3px 8px;
+        border: 1px solid transparent;
+        background: transparent;
+    }}
+    QToolButton#informationMore:hover, QToolButton#informationMore:focus {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
+    }}
+    QTabWidget#writingRibbonTabs > QTabBar::tab {{
+        min-height: 0px;
+        padding: 4px 16px;
+        font-size: {typography.toolbar_pt}pt;
+        font-weight: 500;
     }}
 
     QDialog#tableDialog QPushButton#primaryButton {{

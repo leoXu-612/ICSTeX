@@ -60,18 +60,44 @@ class ProjectFileController(QObject):
         root = Path(path).expanduser().resolve()
         if not root.is_dir():
             raise ProjectFileOperationError("项目根目录不可用。")
+        self._show_project_root(root)
+        for tab in self.window.tabs.values():
+            self.remember_tab_scope(tab)
+        if remember:
+            self.window._remember_recent_project(root)
+        return root
+
+    def _show_project_root(self, root: Path) -> None:
+        """GUI-thread presentation; refresh dependencies without writing files."""
         window = self.window
         window.selected_project_scope = root
         root_index = window.model.setRootPath(str(root))
         window.tree.setRootIndex(root_index)
         if hasattr(window, "source_panels"):
             window.source_panels.set_welcome(False)
-        if remember:
-            window._remember_recent_project(root)
         window.dependencies.refresh_memberships()
         if hasattr(window, "workspace"):
             window.workspace.schedule()
-        return root
+
+    def remember_tab_scope(self, tab: "EditorTab") -> None:
+        """Remember only a scope that already admits this open document."""
+        scope = self.window.selected_project_scope
+        if tab.path is not None and scope is not None and tab.path.is_relative_to(scope):
+            tab.project_scope = scope
+
+    def activate_tab_scope(self, tab: "EditorTab | None") -> None:
+        """Restore the tab's established context before PDF/root checks.
+
+        Never infer a wider boundary from a diagnostic or SyncTeX target.
+        New tabs without an established scope keep the selected project policy.
+        """
+        if (tab is not None and tab.path is not None and tab.project_scope is not None
+                and tab.path.is_relative_to(tab.project_scope)
+                and tab.project_scope != self.window.selected_project_scope
+                and tab.project_scope.is_dir()):
+            # Restoring an outer project must not overwrite a nested tab's
+            # separately selected boundary, unlike an explicit folder choice.
+            self._show_project_root(tab.project_scope)
 
     def ensure_project_root_for_file(self, path: str | Path) -> None:
         """Choose a root once; opening children must never collapse the tree."""

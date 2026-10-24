@@ -94,13 +94,17 @@ class CompileActivityBar(QProgressBar):
         painter.setPen(QColor(COLOR_HOVER))
         painter.setBrush(QColor(COLOR_HOVER))
         painter.drawRoundedRect(track, 3.5, 3.5)
-        phase = (self._clock.elapsed() % 1400) / 1400 if self._timer.isActive() else .5
+        elapsed = self._clock.elapsed() if self._timer.isActive() else 0
+        phase = (elapsed % 1200) / 1200 if self._timer.isActive() else .5
         width = track.width() * .42
         x = track.left() - width + (track.width() + width) * phase
         gradient = QLinearGradient(x, 0, x + width, 0)
         for position, alpha in ((0, 0), (.35, 150), (.65, 255), (1, 0)):
             color = QColor(COLOR_ACCENT)
-            color.setAlpha(alpha)
+            # Fade in only this tiny active indicator; never animate layout,
+            # text, the editor or PDF. Reduced motion stays immediately legible.
+            arrival = min(1.0, elapsed / 140) if self._timer.isActive() else 1.0
+            color.setAlpha(round(alpha * (1 - (1 - arrival) ** 3)))
             gradient.setColorAt(position, color)
         painter.setClipRect(track)
         painter.fillRect(QRectF(x, track.top(), width, track.height()), gradient)

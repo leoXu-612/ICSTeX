@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QKeySequence, QShortcut
+from app.core.text_formatting import BRACKET_SHORTCUTS
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -173,6 +174,12 @@ class FormulaDialog(QDialog):
 
         self.keyboard = MathKeyboard()
         self.keyboard.actionRequested.connect(self._on_keyboard_action)
+        self._bracket_shortcuts = []
+        for kind, sequence in BRACKET_SHORTCUTS.items():
+            shortcut = QShortcut(QKeySequence(sequence), self.visual_edit)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(lambda kind=kind: self._on_keyboard_action("structure:" + kind))
+            self._bracket_shortcuts.append(shortcut)
         layout.addWidget(self.keyboard)
 
         layout.addWidget(self.status_label)

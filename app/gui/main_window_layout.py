@@ -65,10 +65,9 @@ SIDEBAR_TAB_TIPS = (
     "全项目搜索",
     "图片资源",
     "版本历史",
-    "插入工具",
-    "文档模板",
     "BibTeX 引用",
     "LaTeX 标签",
+    "编译日志（只读）",
 )
 
 
@@ -139,8 +138,8 @@ def _install_file_tree(window: "MainWindow") -> None:
 
 
 def _install_sidebar(window: "MainWindow") -> None:
-    window.insert_panel = InsertPanel()
-    window.templates_panel = TemplatesPanel()
+    window.insert_panel = InsertPanel(horizontal=True)
+    window.templates_panel = TemplatesPanel(horizontal=True)
     window.outline_panel = OutlinePanel()
     # The writing sidebar is an outline, not a diagnostic table. Preserve the
     # hidden line/type data and navigation contracts for callers.
@@ -157,20 +156,20 @@ def _install_sidebar(window: "MainWindow") -> None:
     window.labels_panel = LabelsPanel()
 
     sidebar = ToolboxNavigation(window)
-    sidebar.setMinimumWidth(320)
+    sidebar.setMinimumWidth(250)
     sidebar.addTab(window.tree, "文件", "files", SIDEBAR_TAB_TIPS[0], section_title="项目")
     sidebar.addTab(window.outline_panel, "大纲", "list-tree", SIDEBAR_TAB_TIPS[1])
     sidebar.addTab(window.search_panel, "项目搜索", "search", SIDEBAR_TAB_TIPS[2],
                    section_break=True, section_title="工具")
-    sidebar.addTab(scrollable_panel(window.images_panel), "图片", "image", SIDEBAR_TAB_TIPS[3])
+    sidebar.addTab(scrollable_panel(window.images_panel), "资源", "image", SIDEBAR_TAB_TIPS[3])
     sidebar.addTab(window.history_panel, "历史", "history", SIDEBAR_TAB_TIPS[4])
-    sidebar.addTab(
-        scrollable_panel(window.insert_panel), "插入", "square-plus", SIDEBAR_TAB_TIPS[5],
-        section_break=True, section_title="写作"
-    )
-    sidebar.addTab(scrollable_panel(window.templates_panel), "模板", "layout-template", SIDEBAR_TAB_TIPS[6])
-    sidebar.addTab(scrollable_panel(window.references_panel), "引用", "book-open", SIDEBAR_TAB_TIPS[7])
-    sidebar.addTab(scrollable_panel(window.labels_panel), "标签", "tag", SIDEBAR_TAB_TIPS[8])
+    sidebar.addTab(scrollable_panel(window.references_panel), "引用", "book-open", SIDEBAR_TAB_TIPS[5])
+    sidebar.addTab(scrollable_panel(window.labels_panel), "标签", "tag", SIDEBAR_TAB_TIPS[6])
+    window.sidebar_log = QTextEdit()
+    window.sidebar_log.setReadOnly(True)
+    window.sidebar_log.setFont(log_font())
+    window.sidebar_log.setAccessibleName("项目编译日志")
+    sidebar.addTab(window.sidebar_log, "日志", "history", SIDEBAR_TAB_TIPS[7])
     sidebar.combine_project_panels()
     sidebar.finish()
     for index, tip in enumerate(SIDEBAR_TAB_TIPS):
@@ -213,16 +212,16 @@ def _install_pdf_pane(window: "MainWindow") -> None:
 
 
 def _install_toolbox_dock(window: "MainWindow") -> None:
-    dock = QDockWidget("项目导航", window)
+    dock = QDockWidget("项目信息", window)
     dock.setObjectName("toolboxDock")
     dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea)
     dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
-    dock.setMinimumWidth(320)
+    dock.setMinimumWidth(250)
     dock.setWidget(window.sidebar_tabs)
     window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
     dock.hide()
     window.toolbox_dock = dock
-    dock.resize(340, dock.height())
+    dock.resize(270, dock.height())
 
 
 def _install_main_splitter(window: "MainWindow") -> None:
@@ -253,6 +252,8 @@ def _install_log_and_errors(window: "MainWindow") -> None:
     window.log_view = QTextEdit()
     window.log_view.setReadOnly(True)
     window.log_view.setFont(log_font())
+    # One log document, two read-only views; no duplicated logging/retention work.
+    window.sidebar_log.setDocument(window.log_view.document())
     window._install_log_bridge()
 
     table = QTableWidget(0, 3)
@@ -316,6 +317,9 @@ def _install_bottom_tabs(window: "MainWindow") -> None:
     tabs.setObjectName("bottomTabs")
     configure_tab_bar(tabs)
     tabs.addTab(window.log_view, "日志")
+    # Keep the legacy page index for callers, but the only visible raw log is
+    # the left information page. Error/count/check results still use this panel.
+    tabs.setTabVisible(0, False)
     tabs.addTab(window.error_table, "错误")
     tabs.addTab(window.word_count_panel, "字数")
     window.diagnostic_panel = DiagnosticsPanel()
@@ -351,7 +355,7 @@ def _install_vertical_splitter(window: "MainWindow") -> None:
     window.vertical_splitter = splitter
     window._bottom_panel_expanded_height = 210
     window.console_action.triggered.connect(lambda: _toggle_bottom_panel(window))
-    window.bottom_tabs.currentChanged.connect(lambda _index: show_console(window))
+    # Programmatic page changes (compile/check refreshes) must not reveal the console.
     collapsed = window.app_settings.settings.value("window/console_collapsed", True, type=bool)
     _set_bottom_panel_collapsed(window, collapsed)
     window.setCentralWidget(splitter)
@@ -366,6 +370,13 @@ def _toggle_bottom_panel(window: "MainWindow") -> None:
 def show_console(window: "MainWindow", page=None, *, error_notice=False) -> None:
     """Reveal requested diagnostics without focusing them or saving a preference."""
     if hasattr(window, "block_mode_action") and window.block_mode_action.isChecked():
+        return
+    if error_notice:
+        window.statusBar().showMessage("编译有错误；可点击控制台查看，当前输入与面板保持不变。", 8000)
+        return
+    if page is window.log_view:
+        window.sidebar_tabs.setCurrentIndex(7)
+        window.source_panels.set_toolbox(True)
         return
     if hasattr(window, "source_panels"):
         window.source_panels.set_console(True, page=page, error_notice=error_notice)

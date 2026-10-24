@@ -179,6 +179,9 @@ class SubmissionCheckGuiTests(TestCase):
         row = next(self.panel.tree.topLevelItem(i) for i in range(self.panel.tree.topLevelItemCount())
                    if self.panel.tree.topLevelItem(i).text(0) == "未知")
         self.panel.tree.setCurrentItem(row)
+        # Compact layout preserves the focused auxiliary. Exercise the selected
+        # result, rather than leaving focus in the initially opened file tree.
+        self.panel.tree.setFocus()
         previous = self.app.ui_scale_manager.scale
         try:
             self.window.set_ui_scale(1.5)

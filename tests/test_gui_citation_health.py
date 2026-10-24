@@ -146,7 +146,7 @@ class CitationHealthGuiTests(TestCase):
     def test_read_only_health_table_tabs_to_detail_and_location(self):
         self.window.show()
         self.window.set_toolbox_visible(True)
-        self.window.sidebar_tabs.setCurrentIndex(7)
+        self.window.sidebar_tabs.setCurrentIndex(5)
         report = self.inspect()
         panel = self.window.references_panel
         missing = next(i for i, item in enumerate(report.items) if item.rule == "citation_missing")
@@ -177,7 +177,7 @@ class CitationHealthGuiTests(TestCase):
     def test_read_only_library_table_tabs_to_insert_and_refresh(self):
         self.window.show()
         self.window.set_toolbox_visible(True)
-        self.window.sidebar_tabs.setCurrentIndex(7)
+        self.window.sidebar_tabs.setCurrentIndex(5)
         panel = self.window.references_panel
         panel.set_references(["Known", "Unused"])
         panel.table.setCurrentCell(0, 0)

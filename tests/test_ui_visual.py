@@ -984,6 +984,60 @@ class WritingWorkspaceLayoutTests(TestCase):
                 fresh.close()
                 self.application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_legacy_toolbar_state_cannot_cover_writing_task_tabs_after_layout_refresh(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMainWindow, QToolBar
+        legacy = QMainWindow()
+        legacy.resize(1440, 900)
+        for name in ("mainToolbar", "workspaceToolbar"):
+            bar = QToolBar(name, legacy)
+            bar.setObjectName(name)
+            bar.addAction("Legacy command")
+            legacy.addToolBar(bar)
+            legacy.addToolBarBreak()
+        legacy.show()
+        self.settle()
+        self.settings.settings.setValue("window/block_console_state", legacy.saveState())
+        legacy.close()
+        legacy.deleteLater()
+
+        # Exercise both the old toolbar record and the state written by the
+        # first upgraded window. Deferred status/layout updates must not pull
+        # the nested command bar back into QMainWindow's toolbar layout.
+        for cycle in range(2):
+            fresh = MainWindow(settings_store=self.settings)
+            try:
+                fresh.auto_compile_action.setChecked(False)
+                fresh.resize(1440, 900)
+                fresh.show()
+                fresh.new_document()
+                editor = fresh.current_tab().editor
+                original = editor.toPlainText()
+                for scale in (1.0, 1.25, 1.5):
+                    fresh.set_ui_scale(scale)
+                    fresh.workspace.refresh()
+                    fresh.layout().invalidate()
+                    QTest.qWait(120)
+                    tabs = fresh.formatting.ribbon.tabs
+                    commands = fresh.main_toolbar
+                    bounds = commands.rect().translated(commands.mapTo(tabs, QPoint()))
+                    for index in range(tabs.count()):
+                        tab_rect = tabs.tabBar().tabRect(index).translated(
+                            tabs.tabBar().mapTo(tabs, QPoint()))
+                        self.assertFalse(bounds.intersects(tab_rect), (cycle, scale, index, bounds, tab_rect))
+                        self.assertTrue(tabs.rect().contains(tab_rect))
+                    page = tabs.currentWidget()
+                    page_rect = page.rect().translated(page.mapTo(tabs, QPoint()))
+                    self.assertFalse(bounds.intersects(page_rect))
+                    self.assertEqual(editor.toPlainText(), original)
+                    self.assertFalse(fresh.compile_authorized_roots)
+            finally:
+                for tab in fresh.tabs.values():
+                    fresh.documents.cancel_save_timer(tab)
+                    tab.modified = tab.dirty = False
+                fresh.close()
+                self.application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_welcome_allows_explicit_toolbox_and_selected_folder_navigation(self):
         from tempfile import TemporaryDirectory
         self.window.resize(1440, 900)

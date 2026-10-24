@@ -175,8 +175,6 @@ class MainWindow(QMainWindow):
         self.citations = CitationHealthController(self)
         self.materials = MaterialUsageController(self)
         self.workspace = WorkspaceController(self)
-        from app.gui.text_formatting import TextFormattingController
-        self.formatting = TextFormattingController(self)
         self.project_files.install_drop_targets()
         app = QApplication.instance()
         if app is not None and hasattr(app, "ui_scale_manager"):
@@ -187,6 +185,11 @@ class MainWindow(QMainWindow):
         else:
             # First-use writing layout; saved dock visibility remains the user's choice.
             self.toolbox_dock.show()
+        # Restore legacy toolbar records while the command bar is still docked.
+        # Restoring after it becomes a ribbon corner leaves QMainWindow owning
+        # its geometry too, so a later layout pass covers the task tabs/page.
+        from app.gui.text_formatting import TextFormattingController
+        self.formatting = TextFormattingController(self)
         from app.gui.responsive.block_panels import BlockPanelController
         self.block_panels = BlockPanelController(self)
         from app.gui.responsive.source_panels import SourcePanelController

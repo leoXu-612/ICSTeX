@@ -20,39 +20,36 @@
 
 ## Product and Source State
 
-### 当前本机交付：桌面布局优化（2026-10-24，本地 Beta 5 构建）
+### 当前本机交付：旧布局恢复遮挡工具栏修复（2026-10-24，本地 Beta 5）
 
-- 安装前发现旧任务路由落后于实际安装版。通过包内字节码与资源检查，确认原安装版
-  对应 structured-writing 的 2026-10-14 有效源码，219 个应用模块/入口和资源全部匹配。
-  新独立工作树 `icstex-layout-install-20261024/ICSTeX` 在 `5286117` 冻结该基线；
-  原工作树的未提交修改与索引不变。本次交付分支为 `codex/desktop-layout-local-install-20261024`。
-- 移植欢迎页限宽与固有留白、长名称按行宽省略、主题反馈及浅灰 PDF 画布；保留当前
-  写作工具栏、项目信息导航、结构视图、局部格式与 Cocoa PDF 滚动条修复。没有把
-  早期 Beta 4 工作台或竖向导航覆盖回安装版。移植说明见 docs/design/desktop-layout-local-install-20261024.md。
-- 两项欢迎页回归先失败再修复，相关专项 85 项通过。最终 `bash packaging/preflight.sh`
-  包含 compileall、版本核对与完整 **2039 项测试**，全部通过，1592.532 秒
-  （命令 1596.669 秒）、退出 0。测试运行较慢时采样仍在 Qt 绘制/事件处理中；
-  保留既有 Qt/字体/临时目录诊断，不声称零警告或性能提升。
-- 打包前后源码/测试/资源/打包输入身份一致：app
-  `40a84952e3358978c8c2827a081d9606ea767f96ed8b81771f69fa9e6a209c9d`；
-  app+tests `f4829279cf77540667a83a26af42166a44afec038572ac082633af86b1e6ca26`。
-  构建 54.746 秒退出 0；219 个模块/入口、52 项资源与原始 worker 文件匹配源码，
-  没有丢失原安装版模块。arm64、ad-hoc deep/strict 签名通过，无 Developer ID/公证声明。
-- 保留版本 2.1.0-beta.5、序号 210005、原更新 feed/公钥及 pinned Sparkle runtime。
-  新生成日期/源码身份命名的 ZIP，CRC 通过，56707600 字节，SHA256
-  `bb9138dff94aa14d5222a6bd8431a6b1d4c959fed3619db67feacd78c47c2b46`。
-  它是本地布局构建，不是改名后的旧包，也没有覆盖公开 release 制品。
-- CUA 确认旧版位于欢迎页、没有打开文稿后正常退出。在 InstallationLease 独占锁内
-  备份并替换 `/Applications/ICSTeX.app`；477 个文件和160个链接与候选逐项一致。
-  旧包完整保留于 `~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-layout-20261024-3b004d8e.app`，
-  备份清单与替换前一致，原执行文件为 `3b004d8e…b62f`。
-- 新执行文件 SHA256：`3204acade5119965dd87352753e8846bf9200603f8269a1818bb1ce161eaba35`。
-  已从正式安装路径冷启动，核对实际运行路径/执行文件身份，通过原生 AX 与截图观察
-  新 welcomeCanvas、环境条、居中欢迎页，并将窗口提到前台供用户查看。最近列表保留，
-  未打开、编辑或编译真实文稿。此项是安装后启动/外观确认，不冒充完整原生功能验收。
-- 本地证据：`~/.codex/visualizations/2026/10/24/icstex-layout-local-install/`，包括
-  installed-source-match、preflight-final、build/package/archive/install/launch 收据。
-  没有 GitHub 推送、公开发布、官网/feed/Actions 或系统代理修改。
+- 用户反馈打开.tex后没有工具栏。实际安装版中命令/格式控件存在，但任务标签被
+  拉伸为整行的命令栏遮挡。干净设置正常；复制用户窗口布局到隔离设置后原生复现。
+  `restoreState`在命令栏移入写作功能区后执行，让旧QMainWindow布局再次控制其几何；
+  延迟布局刷新后造成标签或内容区重叠。此前交付的验证漏掉了这一兼容场景。
+- 只把TextFormattingController创建移到restoreState之后。不清空用户偏好，不重建
+  动作、不改编辑/编译/导出状态机。保留Beta5结构视图、局部格式、写作功能区、
+  信息导航、Cocoa PDF修复与本轮欢迎页设计。分支codex/toolbar-state-restore-20261024，
+  工作树icstex-layout-install-20261024/ICSTeX；原主树/structured-writing不变。
+- 新回归在旧实现失败，修复后48项相关检查通过。覆盖旧工具栏记录与升级后再次
+  重启、100%/125%/150%缩放、任务标签/内容不被遮挡，文稿不改且无额外编译。
+  独立Cocoa窗口也复现并验证修复。最终preflight含compileall、版本检查与完整
+  **2040项测试全部通过**，1105.006秒（命令1112.381秒）、退出0；输入身份前后一致。
+- 冻结app摘要12f00c677979e198625ae1b2e3946d8ce87b4ac9000da353c5cf8a9e42e3af7e，
+  app+tests为11275f9a8dc070d07c5065fe915688c16aff1e828ab07ef6c1bee21df965074b。
+  构建53.281秒退出0，219个模块/入口、52项资源与原始worker匹配，无安装模块丢失。
+  arm64、ad-hoc deep/strict签名通过，保留Beta5/210005与原feed/公钥；无Developer ID/公证声明。
+- 确认安装版只有未修改的本会话测试文稿后正常退出，在InstallationLease内备份替换。
+  477个文件与160个链接匹配候选，旧包逐项不变：
+  `~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-toolbar-fix-20261024-3204acad.app`。
+  更早的before-layout备份仍保留，没有删除旧包或覆盖公开制品。
+- 当前/Applications/ICSTeX.app执行文件SHA256：
+  21016f7c3020a03f1f6d3d7f2ea1a221268f4ed0e039f395ca4f9bfeb19977a6。
+  已从安装路径冷启动并打开独立toolbar-check.tex；原生截图确认五个任务标签全部
+  可见，实际点击“插入”看到其控件，再返回“写作”并提到前台。测试文稿字节不变，
+  未打开/修改学生文稿。此项覆盖启动、打开和标签切换，不扩大为完整原生写作/编译验收。
+- 复现与前后几何/图片：~/.codex/visualizations/2026/10/24/icstex-toolbar-check/；
+  preflight/build/package/install/launch收据：同日icstex-toolbar-fix-20261024/。
+  保留Qt/字体/临时目录诊断，不声称零警告或速度提升。未推送、发布或改官网/feed/Actions。
 
 ### 日常写作布局升级（2026-10-14，源码验收；本机安装见上节）
 

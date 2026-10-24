@@ -7557,3 +7557,24 @@ runs. The application release tag remains81b1672; no published archive was chang
   未打开或修改学生文稿；这是启动/外观确认，不扩大为完整原生编辑/编译验收。
   本地证据在~/.codex/visualizations/2026/10/24/icstex-layout-local-install/。
   无推送、发布、官网/feed/Actions变更；保留Qt与临时目录诊断。
+
+
+## 2026-10-24 — Restore saved layout before creating the writing ribbon
+
+- 用户报告打开文稿后没有工具栏。真实安装版打开独立toolbar-check.tex复现任务
+  标签被整行命令栏覆盖；干净设置正常，用户窗口状态的隔离副本在Cocoa异常。
+  定因为restoreState在命令栏重设父级后执行，旧QMainWindow布局在后续刷新覆盖
+  子控件几何。修复仅调整TextFormattingController初始化顺序，不清空用户偏好。
+- 回归先失败后通过；48项专项通过。完整preflight含compileall、版本检查与2040项
+  测试全部通过，1105.006秒（命令1112.381秒）、退出0，源码/测试/资源/打包输入不变。
+  app为12f00c677979e198625ae1b2e3946d8ce87b4ac9000da353c5cf8a9e42e3af7e。
+- 构建53.281秒退出0；219模块/入口、52资源和原始worker匹配，无安装模块丢失。
+  arm64/ad-hoc deep/strict通过，保留Beta5/210005与原更新配置，不声称Developer ID或公证。
+- 在确认只有未修改测试文稿后正常退出旧版，使用InstallationLease备份并替换。
+  477文件/160链接一致；旧包保留为
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-toolbar-fix-20261024-3204acad.app。
+  新执行文件21016f7c3020a03f1f6d3d7f2ea1a221268f4ed0e039f395ca4f9bfeb19977a6。
+- 安装路径冷启动、打开测试文稿后原生截图确认五个标签可见；实际点击插入、返回
+  写作成功，窗口已提到前台。测试字节不变，学生文稿未改；不扩大为全原生编译验收。
+  复现证据在同日icstex-toolbar-check，交付收据在icstex-toolbar-fix-20261024。
+  保留原失败及Qt诊断，无推送、公开发布或官网/feed变动。

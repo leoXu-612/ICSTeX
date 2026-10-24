@@ -1,6 +1,6 @@
 # ICSTeX Roadmap
 
-更新时间：2026-10-14（Asia/Taipei）
+更新时间：2026-10-24（Asia/Taipei）
 
 本文件描述产品与技术路线，不是功能愿望清单。每个进入实施的项目都必须
 同时满足用户价值、稳定性、可维护性和可验证性要求。
@@ -20,6 +20,13 @@ ICSTeX 要成为 ICC 学生从“建立写作项目”到“提交可靠成果�
 3. 降低 LaTeX 环境、项目结构和错误诊断的学习成本。
 4. 支持 IA、EE、实验报告等完整工作流，而不是增加孤立按钮。
 5. 在没有明确学生价值时，不引入新的状态、依赖、网络或维护负担。
+
+## Completed Local Delivery - Desktop Layout Refinement
+
+布局改动已移植到与本机实际安装版匹配的Beta5源码，保留现有写作工具栏、结构/
+局部格式、信息导航和PDF修复。完整preflight、包内核验、备份替换与实际安装路径
+启动确认已完成。停止在本地交付范围；公开发布和进一步设计需后续明确任务。
+精确状态和证据见PROJECT_STATE。
 
 ## Delivered Locally - Source-backed Structure / Code Writing Experiment
 

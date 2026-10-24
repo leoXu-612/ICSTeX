@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from collections.abc import Sequence
 
-from PySide6.QtCore import QSize, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -42,6 +42,7 @@ class WelcomePage(QWidget):
         super().__init__()
         self.setObjectName("welcomePage")
         self._layout_mode = ""
+        self._scale_manager = None
         self.toolchain_label = QLabel("正在检测 LaTeX 环境...")
         self.toolchain_label.setObjectName("welcomeMuted")
         self.toolchain_label.setWordWrap(True)
@@ -90,6 +91,7 @@ class WelcomePage(QWidget):
             button.setProperty("projectPath", short_path)
             button.setAccessibleName(f"{label}，{path}")
             button.setObjectName("welcomeRecent")
+            button.installEventFilter(self)
             button.setIcon(icon("folder", size=16))
             button.setIconSize(QSize(16, 16))
             button.setToolTip(f"项目位置：{path}" + (f"\n最近打开：{recent}" if recent else ""))
@@ -100,17 +102,20 @@ class WelcomePage(QWidget):
 
     def _update_recent_labels(self) -> None:
         for button in self._recent_buttons:
-            width = max(60, self.width() - 130)
+            # The reading column is bounded independently of the window. Elide
+            # against the real row, including its icon and text insets.
+            width = max(1, button.width() - button.iconSize().width() - 48)
             metrics = button.fontMetrics()
             button.setText("\n".join(metrics.elidedText(button.property(key), Qt.TextElideMode.ElideMiddle, width)
                                      for key in ("projectLabel", "projectPath")))
 
     def _build(self) -> None:
-        content = QWidget()
-        content.setObjectName("welcomeContent")
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(36, 30, 36, 30)
-        layout.setSpacing(16)
+        self.content = QWidget()
+        self.content.setObjectName("welcomeContent")
+        self.content.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        layout = QVBoxLayout(self.content)
+        layout.setContentsMargins(32, 40, 32, 32)
+        layout.setSpacing(20)
 
         header = QHBoxLayout()
         header.setSpacing(18)
@@ -121,15 +126,13 @@ class WelcomePage(QWidget):
 
         title_column = QVBoxLayout()
         title_column.setSpacing(6)
-        kicker = QLabel("ICC Student's TeX")
-        kicker.setObjectName("welcomeKicker")
         title = QLabel("欢迎使用 ICSTeX")
         title.setObjectName("welcomeTitle")
+        title.setWordWrap(True)
         subtitle = QLabel("从模板开始，或打开已有 LaTeX 项目。")
         subtitle.setObjectName("welcomeSubtitle")
         subtitle.setWordWrap(True)
         title_column.addStretch()
-        title_column.addWidget(kicker)
         title_column.addWidget(title)
         title_column.addWidget(subtitle)
         title_column.addStretch()
@@ -158,7 +161,11 @@ class WelcomePage(QWidget):
             button.setIconSize(QSize(16, 16))
         layout.addLayout(self.action_grid)
 
-        status_row = QHBoxLayout()
+        status = QWidget()
+        status.setObjectName("welcomeEnvironment")
+        status_row = QHBoxLayout(status)
+        status_row.setContentsMargins(12, 4, 8, 4)
+        status_row.setSpacing(12)
         status_row.addWidget(self.toolchain_label, 1)
         self.environment_button = QPushButton("查看环境")
         self.environment_button.clicked.connect(self.environmentRequested.emit)
@@ -166,7 +173,7 @@ class WelcomePage(QWidget):
         self.recheck_button.clicked.connect(self.recheckRequested.emit)
         status_row.addWidget(self.environment_button)
         status_row.addWidget(self.recheck_button)
-        layout.addLayout(status_row)
+        layout.addWidget(status)
         self.environment_help = QLabel("可以先创建和编辑项目；生成 PDF 前请安装 LaTeX 工具。安装后点击“重新检测”。")
         self.environment_help.setWordWrap(True)
         self.environment_help.hide()
@@ -175,7 +182,8 @@ class WelcomePage(QWidget):
         recent_box = QFrame()
         recent_box.setObjectName("welcomeBox")
         recent_layout = QVBoxLayout(recent_box)
-        recent_layout.setContentsMargins(14, 12, 14, 12)
+        recent_layout.setContentsMargins(0, 12, 0, 0)
+        recent_layout.setSpacing(12)
         recent_title = QLabel("最近项目")
         recent_title.setObjectName("welcomeSectionTitle")
         recent_layout.addWidget(recent_title)
@@ -184,13 +192,22 @@ class WelcomePage(QWidget):
         self.cards_grid.setSpacing(12)
         self._card_widgets = [recent_box]
         layout.addLayout(self.cards_grid)
-        layout.addStretch()
+
+        # Keep the vertical rhythm intrinsic. A nested header layout otherwise
+        # absorbs free window height and separates the title from its actions.
+        canvas = QWidget()
+        canvas.setObjectName("welcomeCanvas")
+        canvas_layout = QVBoxLayout(canvas)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.addWidget(self.content, 0, Qt.AlignmentFlag.AlignHCenter)
+        canvas_layout.addStretch(1)
 
         self.scroll = QScrollArea()
         self.scroll.setObjectName("welcomeScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setWidget(content)
+        self.scroll.setWidget(canvas)
+        self.scroll.viewport().installEventFilter(self)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.scroll)
@@ -204,6 +221,7 @@ class WelcomePage(QWidget):
         manager = getattr(app, "ui_scale_manager", None)
         if manager is not None:
             manager.scale_changed.connect(self._apply_metrics)
+            self._scale_manager = manager
         self._apply_metrics()
         self._apply_layout_mode(resolve_layout_mode(self.contentsRect().width()))
 
@@ -215,6 +233,7 @@ class WelcomePage(QWidget):
         from app.gui.theme.ui_metrics import UiMetrics
 
         metrics = metrics or UiMetrics(1.0)
+        self._resize_content()
         self.cover.setFixedSize(metrics.logo_size, metrics.logo_size)
         pixmap = QPixmap(str(app_cover_path()))
         if pixmap.isNull():
@@ -231,6 +250,27 @@ class WelcomePage(QWidget):
         for button in self._action_buttons:
             update_button_minimum_size(button, metrics)
         self._update_recent_labels()
+
+    def _resize_content(self):
+        manager = getattr(QApplication.instance(), "ui_scale_manager", None)
+        scale = manager.scale if manager is not None else 1.0
+        self.content.setFixedWidth(min(round(1040 * scale), self.scroll.viewport().width()))
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            self._resize_content()
+        if watched in self._recent_buttons and event.type() in (QEvent.Type.Resize, QEvent.Type.FontChange):
+            self._update_recent_labels()
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # MainWindow creates the manager after constructing its first widgets.
+        manager = getattr(QApplication.instance(), "ui_scale_manager", None)
+        if manager is not None and self._scale_manager is None:
+            manager.scale_changed.connect(self._apply_metrics)
+            self._scale_manager = manager
+        self._apply_metrics()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

@@ -1004,6 +1004,44 @@ class WritingWorkspaceLayoutTests(TestCase):
             self.assertTrue(self.window.toolbox_dock.isVisible())
             self.assertEqual(self.window.selected_project_scope, Path(directory).resolve())
 
+    def test_welcome_keeps_header_actions_and_recents_in_one_reading_column(self):
+        from PySide6.QtCore import QPoint
+        page = self.window.welcome_page
+        page.set_toolchain_status(True, "ready")
+        self.window.resize(1920, 1080)
+        self.settle()
+        title = page.findChild(QLabel, "welcomeTitle")
+        action = page.new_project_button
+        title_bottom = title.mapTo(page, QPoint(0, title.height())).y()
+        action_top = action.mapTo(page, QPoint()).y()
+        self.assertLess(action_top - title_bottom, 110,
+                        "Growing the window must not stretch the header away from its actions")
+        self.assertLess(page._card_widgets[0].width(), 1200,
+                        "Recent project lines need a bounded reading width")
+        self.assertGreater(action.mapTo(page, QPoint()).x(), 200)
+
+    def test_welcome_recent_names_fit_the_button_after_resize_and_scale(self):
+        page = self.window.welcome_page
+        name = "Research_" * 24
+        page.set_recent_projects([Path("/sample") / name], recent_files=[])
+        button = page._recent_buttons[0]
+        original = button.accessibleName()
+        for scale in (1., 1.5):
+            self.window.set_ui_scale(scale)
+            for width in (1920, 1080):
+                self.window.resize(width, 900)
+                self.settle()
+                # Ask the real button style how much room its icon/padding need.
+                available = button.width() - button.iconSize().width() - 48
+                for line in button.text().splitlines():
+                    self.assertLessEqual(button.fontMetrics().horizontalAdvance(line), available)
+                self.assertEqual(button.accessibleName(), original)
+        page.open_file_button.setFocus(Qt.FocusReason.TabFocusReason)
+        self.window.resize(1440, 900)
+        self.settle()
+        self.assertTrue(page.open_file_button.hasFocus())
+        self.assertIs(page._recent_buttons[0], button)
+
     def test_welcome_primary_feedback_and_actions_fit_all_scale_tiers(self):
         from PySide6.QtCore import QPoint, QRect
         apply_theme(self.application)
@@ -1025,8 +1063,9 @@ class WritingWorkspaceLayoutTests(TestCase):
                     self.assertTrue(page.scroll.viewport().rect().contains(area), (scale, width, action.text()))
                 first_row = [page.action_grid.itemAt(i).widget() for i in range(page.action_grid.count())
                              if page.action_grid.getItemPosition(i)[0] == 0]
-                self.assertGreater(max(action.mapTo(page, QPoint()).x() + action.width()
-                                       for action in first_row), page.width() * .9, (scale, width))
+                first_edge = min(action.mapTo(page, QPoint()).x() for action in first_row)
+                last_edge = max(action.mapTo(page, QPoint()).x() + action.width() for action in first_row)
+                self.assertAlmostEqual(first_edge, page.width() - last_edge, delta=20)
                 geometry = button.geometry()
                 normal = button.grab().toImage()
                 button.setFocus(Qt.FocusReason.TabFocusReason)

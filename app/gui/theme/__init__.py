@@ -61,6 +61,7 @@ COLOR_WARNING = "#a7661b"
 COLOR_ERROR = "#b3261e"
 COLOR_GUTTER = "#f5f5f3"
 COLOR_CURRENT_LINE = "#f1f1ee"
+COLOR_PDF_CANVAS = "#e7e8e5"
 COLOR_SYNTAX_COMMAND = "#355f87"
 COLOR_SYNTAX_ENVIRONMENT = "#3d6d57"
 COLOR_SYNTAX_REFERENCE = "#8a5727"
@@ -308,8 +309,14 @@ def stylesheet(
         color: {COLOR_SURFACE};
     }}
 
-    QToolBar#mainToolbar, QToolBar#workspaceToolbar {{
+    QToolBar#mainToolbar {{
         padding: 0px;
+        spacing: 3px;
+    }}
+
+    QToolBar#workspaceToolbar {{
+        padding: 0px;
+        background: {COLOR_SURFACE_ALT};
     }}
 
     QLabel#toolbarGroupLabel, QLabel#toolboxSectionLabel {{
@@ -375,11 +382,9 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton,
     QToolButton#consoleToggle,
     QToolButton#workspaceViewButton {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_HOVER});
+        background: transparent;
         color: {COLOR_TEXT};
-        border-color: {COLOR_BORDER_SOFT};
-        border-bottom-color: {COLOR_BORDER};
+        border-color: transparent;
         min-height: {max(0, minh_compact - 8)}px;
         padding: 3px 8px;
         font-size: {fs_toolbar}px;
@@ -389,8 +394,7 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:enabled:hover,
     QToolButton#consoleToggle:enabled:hover,
     QToolButton#workspaceViewButton:enabled:hover {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_PRESSED});
+        background: {COLOR_HOVER};
         border-color: {COLOR_BORDER};
     }}
 
@@ -398,8 +402,7 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:enabled:checked,
     QToolButton#consoleToggle:enabled:checked,
     QToolButton#workspaceViewButton:enabled:checked {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_SELECTED});
+        background: {COLOR_SELECTED};
         color: {COLOR_ACCENT};
         border-color: {COLOR_ACCENT};
     }}
@@ -414,16 +417,14 @@ def stylesheet(
     }}
 
     QToolBar#mainToolbar QToolButton#primaryAction {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_ACCENT}, stop: 1 {COLOR_ACCENT_HOVER});
+        background: {COLOR_ACCENT};
         color: {COLOR_SURFACE};
         border-color: {COLOR_ACCENT_HOVER};
         min-height: {max(0, minh_compact - 8)}px;
     }}
 
     QToolBar#mainToolbar QToolButton#primaryAction:enabled:hover {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_ACCENT_HOVER}, stop: 1 {COLOR_ACCENT_PRESSED});
+        background: {COLOR_ACCENT_HOVER};
         border-color: {COLOR_ACCENT_PRESSED};
     }}
 
@@ -432,9 +433,9 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:disabled,
     QToolButton#consoleToggle:disabled,
     QToolButton#workspaceViewButton:disabled {{
-        background: {COLOR_SURFACE_ALT};
+        background: transparent;
         color: {COLOR_TEXT_FAINT};
-        border-color: {COLOR_BORDER_SOFT};
+        border-color: transparent;
     }}
 
     QWidget#autoCompileToggle {{ font-size: {fs_toolbar}px; }}
@@ -559,9 +560,9 @@ def stylesheet(
     }}
 
     QLabel#workbenchPanelTitle {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_SURFACE_ALT});
+        background: {COLOR_SURFACE_ALT};
         color: {COLOR_TEXT_MUTED};
+        font-size: {fs_section}px;
         font-weight: 600;
     }}
 
@@ -597,7 +598,7 @@ def stylesheet(
     QToolButton#toolboxNavButton {{
         color: {COLOR_TEXT_MUTED};
         background: transparent;
-        border: 0;
+        border: 1px solid transparent;
         border-radius: {RADIUS_SMALL}px;
         padding: 3px 8px;
         font-size: {typography.body_pt}pt;
@@ -613,6 +614,14 @@ def stylesheet(
         background: {COLOR_SELECTED};
         color: {COLOR_ACCENT};
         font-weight: 650;
+    }}
+
+    QToolButton#toolboxNavButton:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+
+    QToolButton#toolboxNavButton:focus {{
+        border-color: {COLOR_ACCENT};
     }}
 
     QFrame#toolboxDivider {{
@@ -654,7 +663,7 @@ def stylesheet(
         border: 0;
     }}
 
-    QWidget#welcomeContent {{
+    QWidget#welcomeContent, QWidget#welcomeCanvas {{
         background: {COLOR_EDITOR};
     }}
 
@@ -663,25 +672,17 @@ def stylesheet(
         border: 0;
     }}
 
-    QLabel#welcomeKicker {{
-        color: {COLOR_TEXT_FAINT};
-        font-size: {fs_caption}px;
-        font-weight: 650;
-        letter-spacing: 1px;
-        text-transform: uppercase;
-    }}
-
     QLabel#welcomeTitle {{
         color: {COLOR_TEXT};
         font-family: {heading_stack};
-        font-size: {fs_page}px;
+        font-size: {round(30 * metrics.scale)}px;
         font-weight: 750;
         letter-spacing: -0.4px;
     }}
 
     QLabel#welcomeSubtitle {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 13px;
+        font-size: {fs_body}px;
     }}
 
     QLabel#welcomeSectionTitle {{
@@ -692,27 +693,54 @@ def stylesheet(
 
     QLabel#welcomeMuted {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 12px;
+        font-size: {fs_caption}px;
     }}
 
     QLabel#welcomeMuted[state="ready"] {{ color: {COLOR_SUCCESS}; }}
     QLabel#welcomeMuted[state="warning"] {{ color: {COLOR_WARNING}; }}
 
     QFrame#welcomeBox {{
-        background: {COLOR_SURFACE};
-        border: 1px solid {COLOR_BORDER_SOFT};
+        background: transparent;
+        border: 0;
+    }}
+
+    QWidget#welcomeEnvironment {{
+        background: {COLOR_SURFACE_ALT};
         border-radius: {RADIUS_MEDIUM}px;
+    }}
+
+    QWidget#welcomeEnvironment QPushButton {{
+        background: transparent;
+        border-color: transparent;
+        min-height: {minh_compact}px;
+        padding: 3px 8px;
+    }}
+
+    QWidget#welcomeEnvironment QPushButton:hover {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
     }}
 
     QPushButton#welcomeRecent {{
         text-align: left;
-        background: transparent;
+        background: {COLOR_SURFACE};
         border-color: transparent;
+        padding: 12px 16px;
     }}
 
     QPushButton#welcomeRecent:hover {{
         background: {COLOR_HOVER};
         border-color: {COLOR_BORDER_SOFT};
+    }}
+
+    QPushButton#welcomeRecent:focus,
+    QWidget#welcomeEnvironment QPushButton:focus {{
+        border-color: {COLOR_ACCENT};
+    }}
+
+    QPushButton#welcomeRecent:pressed,
+    QWidget#welcomeEnvironment QPushButton:pressed {{
+        background: {COLOR_PRESSED};
     }}
 
     QWidget#diagnosticsPanel {{

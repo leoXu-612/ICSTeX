@@ -1,6 +1,6 @@
 # ICSTeX Project State
 
-更新时间：2026-10-14（Asia/Taipei）
+更新时间：2026-10-24（Asia/Taipei）
 
 本文件是当前已验证状态的权威来源；历史证据写入 `PROJECT_LOG.md`，未来计划写入
 `docs/ROADMAP.md`，长期约束写入 `docs/DECISION_LOG.md`。
@@ -20,26 +20,39 @@
 
 ## Product and Source State
 
-### 本机交付：日常写作UI（2026-10-14，本地构建，未公开发布）
+### 当前本机交付：桌面布局优化（2026-10-24，本地 Beta 5 构建）
 
-- 用户明确要求替换本机安装版。已从structured-writing当前有效源码重建，未改变
-  应用功能或依赖。仅修正preflight中README旧标题匹配，仍核对精确版本；首次
-  元数据检查退出1的收据保留。修正后完整preflight退出0，2037项测试通过，1142.762s。
-  编译前后app、tests、assets与打包源码身份一致；不同摘要算法不与前节混用。
-- 新包219个应用模块/入口和52项资源与源码一致，无新增遗漏模块；可选OCR原始
-  worker文件另行核对。arm64、ad-hoc deep/strict签名通过，无Developer ID或公证。
-  原Sparkle更新通道、公钥、版本2.1.0-beta.5和序号210005保留；这是本地开发构建，
-  不是新的公开Beta版本，也未覆盖旧公开制品或进行在线升级验收。
-- 在确认安装版已退出后，沿用安装租约取得独占锁再备份替换。`/Applications/ICSTeX.app`
-  的477个文件与160个链接均匹配新候选；旧版备份逐项保持不变，路径为
-  `~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-ui-bc6e1cd880-20261014.app`。
-  已冷启动实际安装路径并观察欢迎页；原设置/最近记录保留，未打开或编译真实文稿。
-  本次安装后观察是启动确认，不冒充又做了一轮完整原生功能验收。
-- 新执行文件SHA-256：3b004d8e2310479554211acb442263e7b68c728252ee9ca2982f3d5b3d04b62f；
-  对应应用源码摘要bc6e1cd8804be3c4ae76bc5f07bc36c61609a1ca956db48bb03bad87dc6b7fc0。
-  证据在`~/.codex/visualizations/2026/10/14/icstex-ui-local-install/`，含preflight、
-  build、package与install收据。源码验收窗口已正常关闭，无强退真实窗口。
-  GitHub、Actions、更新feed和Vercel未变；本轮没有提交、推送或公开发布。
+- 安装前发现旧任务路由落后于实际安装版。通过包内字节码与资源检查，确认原安装版
+  对应 structured-writing 的 2026-10-14 有效源码，219 个应用模块/入口和资源全部匹配。
+  新独立工作树 `icstex-layout-install-20261024/ICSTeX` 在 `5286117` 冻结该基线；
+  原工作树的未提交修改与索引不变。本次交付分支为 `codex/desktop-layout-local-install-20261024`。
+- 移植欢迎页限宽与固有留白、长名称按行宽省略、主题反馈及浅灰 PDF 画布；保留当前
+  写作工具栏、项目信息导航、结构视图、局部格式与 Cocoa PDF 滚动条修复。没有把
+  早期 Beta 4 工作台或竖向导航覆盖回安装版。移植说明见 docs/design/desktop-layout-local-install-20261024.md。
+- 两项欢迎页回归先失败再修复，相关专项 85 项通过。最终 `bash packaging/preflight.sh`
+  包含 compileall、版本核对与完整 **2039 项测试**，全部通过，1592.532 秒
+  （命令 1596.669 秒）、退出 0。测试运行较慢时采样仍在 Qt 绘制/事件处理中；
+  保留既有 Qt/字体/临时目录诊断，不声称零警告或性能提升。
+- 打包前后源码/测试/资源/打包输入身份一致：app
+  `40a84952e3358978c8c2827a081d9606ea767f96ed8b81771f69fa9e6a209c9d`；
+  app+tests `f4829279cf77540667a83a26af42166a44afec038572ac082633af86b1e6ca26`。
+  构建 54.746 秒退出 0；219 个模块/入口、52 项资源与原始 worker 文件匹配源码，
+  没有丢失原安装版模块。arm64、ad-hoc deep/strict 签名通过，无 Developer ID/公证声明。
+- 保留版本 2.1.0-beta.5、序号 210005、原更新 feed/公钥及 pinned Sparkle runtime。
+  新生成日期/源码身份命名的 ZIP，CRC 通过，56707600 字节，SHA256
+  `bb9138dff94aa14d5222a6bd8431a6b1d4c959fed3619db67feacd78c47c2b46`。
+  它是本地布局构建，不是改名后的旧包，也没有覆盖公开 release 制品。
+- CUA 确认旧版位于欢迎页、没有打开文稿后正常退出。在 InstallationLease 独占锁内
+  备份并替换 `/Applications/ICSTeX.app`；477 个文件和160个链接与候选逐项一致。
+  旧包完整保留于 `~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-layout-20261024-3b004d8e.app`，
+  备份清单与替换前一致，原执行文件为 `3b004d8e…b62f`。
+- 新执行文件 SHA256：`3204acade5119965dd87352753e8846bf9200603f8269a1818bb1ce161eaba35`。
+  已从正式安装路径冷启动，核对实际运行路径/执行文件身份，通过原生 AX 与截图观察
+  新 welcomeCanvas、环境条、居中欢迎页，并将窗口提到前台供用户查看。最近列表保留，
+  未打开、编辑或编译真实文稿。此项是安装后启动/外观确认，不冒充完整原生功能验收。
+- 本地证据：`~/.codex/visualizations/2026/10/24/icstex-layout-local-install/`，包括
+  installed-source-match、preflight-final、build/package/archive/install/launch 收据。
+  没有 GitHub 推送、公开发布、官网/feed/Actions 或系统代理修改。
 
 ### 日常写作布局升级（2026-10-14，源码验收；本机安装见上节）
 

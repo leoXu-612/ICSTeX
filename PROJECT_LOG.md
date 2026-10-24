@@ -7534,3 +7534,26 @@ runs. The application release tag remains81b1672; no published archive was chang
   Full logs retain Qt/offscreen/temporary dependency cleanup warnings. No Git commit,
   push, tag, Actions, feed, website deployment, system setting change or new public
   DMG/ZIP. Local application update is complete.
+
+
+## 2026-10-24 — Layout local package, verified backup and installation
+
+- 用户明确授权打包更新本机、保留旧版备份并打开。安装前核对发现上一布局分支
+  使用过时Beta4任务路由；以实际安装Beta5的219个模块/资源匹配结果为准，在独立
+  分支冻结5286117基线并移植欢迎页/主题/PDF画布。保留10月14日写作与格式功能；
+  原主树和structured-writing工作树未改。
+- 85项相关专项通过；完整preflight包含compileall、版本核对与2039项测试，
+  1592.532秒，命令1596.669秒退出0。app、app+tests、资源与打包源码身份全程一致。
+  新构建54.746秒退出0；219个模块/入口、52项资源、原始worker与源码一致，无原安装
+  模块丢失。arm64、ad-hoc deep/strict签名通过，不声称Developer ID或公证。
+- 生成独立日期/源码身份命名ZIP，CRC通过，56707600字节，SHA256
+  bb9138dff94aa14d5222a6bd8431a6b1d4c959fed3619db67feacd78c47c2b46。
+  保留Beta5/210005与原feed/公钥/runtime；不是新公开版本，未改旧公共制品。
+- CUA确认旧窗口在欢迎页无文稿后正常退出。在InstallationLease内将旧包移动到
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-layout-20261024-3b004d8e.app；
+  新包安装于/Applications/ICSTeX.app。477文件与160链接匹配候选，备份逐项保持不变。
+  新执行文件3204acade5119965dd87352753e8846bf9200603f8269a1818bb1ce161eaba35。
+- 从安装路径启动并提到前台；原生AX与截图确认新欢迎页/环境条，最近记录保留。
+  未打开或修改学生文稿；这是启动/外观确认，不扩大为完整原生编辑/编译验收。
+  本地证据在~/.codex/visualizations/2026/10/24/icstex-layout-local-install/。
+  无推送、发布、官网/feed/Actions变更；保留Qt与临时目录诊断。

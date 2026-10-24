@@ -8,7 +8,7 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer, Signal, Slot
 from shiboken6 import isValid
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QApplication,
@@ -28,7 +28,7 @@ from app.gui.icons import icon
 from app.gui.responsive.helpers import ButtonFlowLayout
 from app.core.pdf_identity import PdfContentIdentity
 from app.gui.main_window_support import set_dynamic_property
-from app.gui.theme import COLOR_TEXT_FAINT, PRIMARY_BUTTON_STATE_STYLE
+from app.gui.theme import COLOR_PDF_CANVAS, COLOR_TEXT_FAINT, PRIMARY_BUTTON_STATE_STYLE
 
 try:
     from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
@@ -213,6 +213,11 @@ class PdfPanel(QWidget):
             # viewport sizes. Reserve this gutter before attaching the PDF;
             # leave zoom, scroll values and the render queue unchanged.
             view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # QPdfView paints its canvas using Dark, independently of QSS. Apply
+        # the same surface to every replacement view without touching the PDF.
+        palette = view.palette()
+        palette.setColor(QPalette.ColorRole.Dark, QColor(COLOR_PDF_CANVAS))
+        view.setPalette(palette)
         view.setDocument(self._document)
         view.setPageMode(QPdfView.PageMode.MultiPage)
         view.setZoomMode(QPdfView.ZoomMode.FitToWidth)

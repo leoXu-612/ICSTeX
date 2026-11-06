@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMenu,
+    QComboBox,
     QScrollArea,
     QSplitter,
     QStackedWidget,
@@ -65,14 +65,17 @@ class ToolboxNavigation(QWidget):
         self.rail_scroll.setWidget(self.rail)
         layout.addWidget(self.rail_scroll)
         layout.addWidget(self.stack, 1)
-        self.more = QToolButton(self.rail)
+        self.more = QComboBox(self.rail)
         self.more.setObjectName("informationMore")
-        self.more.setText("更多")
         self.more.setAccessibleName("更多项目信息")
-        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.more_menu = QMenu(self.more)
-        self.more.setMenu(self.more_menu)
-        self._more_actions = {}
+        self.more.setPlaceholderText("更多")
+        self.more.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.more.setMinimumContentsLength(2)
+        self.more.currentIndexChanged.connect(self._choose_more_page)
+
+    def _choose_more_page(self, index):
+        if index >= 0:
+            self.setCurrentIndex(self.more.itemData(index))
 
     def addTab(
         self,
@@ -111,10 +114,7 @@ class ToolboxNavigation(QWidget):
         self._labels.append(text)
         if index not in (0, 1, 3):
             button.hide()
-            action = self.more_menu.addAction(text)
-            action.setCheckable(True)
-            action.triggered.connect(lambda _checked=False, index=index: self.setCurrentIndex(index))
-            self._more_actions[index] = action
+            self.more.addItem(text, index)
         if index == 0:
             self._current_index = 0
             button.setChecked(True)
@@ -208,9 +208,9 @@ class ToolboxNavigation(QWidget):
             for position in range(2):
                 self.project_splitter.widget(position).setVisible(position == index)
         self._buttons[index].setChecked(True)
-        self.more.setText("更多" if index in (0, 1, 3) else self._labels[index] + " ▾")
-        for position, action in self._more_actions.items():
-            action.setChecked(position == index)
+        blocked = self.more.blockSignals(True)
+        self.more.setCurrentIndex(self.more.findData(index))
+        self.more.blockSignals(blocked)
         for position, button in enumerate(self._buttons):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if position == index else Qt.FocusPolicy.ClickFocus)
         self.more.setFocusPolicy(Qt.FocusPolicy.StrongFocus if index not in (0, 1, 3)

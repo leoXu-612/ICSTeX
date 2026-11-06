@@ -2634,12 +2634,13 @@ class WorkbenchVisualSmokeTests(TestCase):
                 self.assertIs(application.focusWidget(), target)
                 self.assertEqual(navigation.currentIndex(), index)
                 self.assertTrue(target.visibleRegion().contains(target.rect()), index)
-            for index in navigation._more_actions:
+            for combo_index in range(navigation.more.count()):
+                index = navigation.more.itemData(combo_index)
                 navigation.more.setFocus()
-                navigation._more_actions[index].trigger()
+                navigation.more.setCurrentIndex(combo_index)
                 application.processEvents()
                 self.assertEqual(navigation.currentIndex(), index)
-                self.assertIn(navigation.tabText(index), navigation.more.text())
+                self.assertIn(navigation.tabText(index), navigation.more.currentText())
                 self.assertTrue(navigation.more.visibleRegion().contains(navigation.more.rect()))
             self.assertFalse(window.compile_authorized_roots)
         finally:
@@ -3488,3 +3489,43 @@ class AppUpdateVisualTests(TestCase):
         finally:
             dialog.close()
             dialog.deleteLater()
+
+
+class ToolboxPageSelectionTests(TestCase):
+    def _navigation(self):
+        from app.gui.toolbox_navigation import ToolboxNavigation
+        from PySide6.QtWidgets import QWidget
+        _app()
+        nav = ToolboxNavigation()
+        for name in ('Files', 'Outline', 'Search', 'Assets', 'History', 'References', 'Labels', 'Log'):
+            nav.addTab(QWidget(), name, 'history')
+        nav.finish()
+        nav.resize(500, 400)
+        nav.show()
+        QApplication.processEvents()
+        self.addCleanup(nav.deleteLater)
+        self.addCleanup(nav.close)
+        return nav
+
+    def test_more_selection_preserves_page_instances_and_logical_indices(self):
+        nav = self._navigation()
+        self.assertEqual([nav.more.itemData(i) for i in range(nav.more.count())], [2, 4, 5, 6, 7])
+        selected = []
+        nav.currentChanged.connect(selected.append)
+        history = nav.widget(4)
+        nav.more.setCurrentIndex(nav.more.findData(4))
+        self.assertIs(nav.currentWidget(), history)
+        self.assertEqual(nav.currentIndex(), 4)
+        self.assertIn('History', nav.more.currentText())
+        nav.setCurrentIndex(0)
+        self.assertEqual(nav.more.currentIndex(), -1)
+        self.assertEqual(selected, [4, 0])
+
+    def test_more_keyboard_selects_history_without_opening_a_menu(self):
+        nav = self._navigation()
+        nav.more.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(nav.more, Qt.Key.Key_Down)
+        self.assertEqual(nav.currentIndex(), 2)
+        QTest.keyClick(nav.more, Qt.Key.Key_Down)
+        self.assertEqual(nav.currentIndex(), 4)
+        self.assertEqual(nav.more.currentData(), 4)

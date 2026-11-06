@@ -1131,13 +1131,13 @@ def stylesheet(
     QToolBar#writingRibbon QPushButton:focus {{
         border-color: {COLOR_ACCENT};
     }}
-    QToolButton#informationMore {{
+    QComboBox#informationMore {{
         font-size: {typography.body_pt}pt;
         padding: 3px 8px;
         border: 1px solid transparent;
         background: transparent;
     }}
-    QToolButton#informationMore:hover, QToolButton#informationMore:focus {{
+    QComboBox#informationMore:hover, QComboBox#informationMore:focus {{
         background: {COLOR_HOVER};
         border-color: {COLOR_BORDER};
     }}

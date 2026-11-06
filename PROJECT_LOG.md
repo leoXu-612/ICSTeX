@@ -7606,3 +7606,30 @@ runs. The application release tag remains81b1672; no published archive was chang
 - No user manuscripts opened or modified, no network/dependencies added, no
   packaging/installation/push/release. Evidence:
   ~/.codex/visualizations/2026/11/06/icstex-offline-reference-history/.
+
+
+## 2026-11-06 - Local installation and native reference/history demonstration
+
+- Explicit user-authorized local package/install from the offline-reference-history branch.
+  Replaced unreachable native QMenu overflow with a standard page selector; retained page
+  instances and logical indices. Intermediate menu variants failed native observation and
+  were not shipped as the final fix. Original/interrupted evidence remains unchanged.
+- Final preflight: 2052 tests passed / 471.887s (command 473.909s), exit 0; all frozen
+  source/assets/packaging identities unchanged. Focused checks: 26 passed.
+- Final package: 221 modules/entry, 52 assets matched; no lost installed modules;
+  arm64/ad-hoc deep/strict checks passed. Beta5/210005/feed/public key unchanged.
+  Versioned ZIP CRC passed; no public upload. Installed executable SHA256:
+  937a19683e9b8406538acdf3c8e91950f2e5e666751907bec22c5b6cc298040a.
+- Lease-protected installation matches candidate across 477 files/160 links. Original backup:
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-offline-writing-20261106-21016f7c.app.
+  First feature build separately retained as before-menu-fix-20261106-4f214b81.app.
+- Actual installed app opened the independent Public demo through native file-open;
+  interference returned 1/2 entries with correct metadata. History selector and read-only
+  diff showed ten -> twelve measurements and a new uncertainty sentence; left visible.
+  Restore confirmation explicitly cancelled, no save/compile requested. All original demo
+  file digests unchanged; user manuscripts not opened or modified.
+- Recent-project open separately blocked in QFileSystemModel directory enumeration;
+  sampling retained and only the owned synthetic-test instance terminated. Direct native
+  file-open on a Public demo succeeded. No general filesystem fix claimed.
+- Final receipts/logs: ~/.codex/visualizations/2026/11/06/icstex-offline-local-install/menu-fix/.
+  Existing Qt/temp-path diagnostics retained; no Windows/notarization or full PDF claim.

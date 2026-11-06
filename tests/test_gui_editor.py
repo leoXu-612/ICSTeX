@@ -6870,3 +6870,142 @@ class FormulaComposerTests(TestCase):
         self.assertIn("compile requested=1", text)
         self.assertIn("started=1", text)
         dialog.close()
+
+
+class OfflineReferenceHistoryTests(TestCase):
+    def setUp(self):
+        app()
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.source = self.root / 'main.tex'
+        self.source.write_text('Original\n')
+        self.window = MainWindow(settings_store=isolated_settings())
+        self.window.save_debounce_ms = 60000
+        self.window.auto_compile_action.setChecked(False)
+        self.editor = self.window._make_editor(self.source.read_text())
+        self.tab = EditorTab(editor=self.editor, path=self.source)
+        self.window._add_tab(self.tab, self.source.name)
+        self.addCleanup(self.cleanup_window)
+
+    def cleanup_window(self):
+        for tab in self.window.tabs.values():
+            if tab.save_timer:
+                tab.save_timer.stop()
+            tab.modified = tab.dirty = False
+        self.window.close()
+        QApplication.processEvents()
+
+    def test_search_metadata_filters_rows_and_inserts_key_from_title_cell(self):
+        panel = self.window.references_panel
+        panel.set_references(['A', 'B'], library_path=self.root / 'references.bib', bib_text=
+            '@book{A,title={Quantum Study},author={Xu},year=2026}\n@book{B,title={Other}}')
+        emitted = []
+        # Disconnect insertion so this panel-level test cannot alter the editor.
+        panel.citeRequested.disconnect()
+        panel.citeRequested.connect(emitted.append)
+        before = self.editor.toPlainText()
+        panel.search_edit.setText('quantum XU 2026')
+        self.assertEqual(panel.table.rowCount(), 1)
+        panel.table.setCurrentCell(0, 1)
+        panel.insert_button.click()
+        self.assertEqual(emitted, ['A'])
+        self.assertTrue(panel.reference_detail.isReadOnly())
+        self.assertIn('Quantum Study', panel.reference_detail.toPlainText())
+        panel.search_edit.setText('not found')
+        self.assertEqual(panel.table.rowCount(), 0)
+        self.assertFalse(panel.insert_button.isEnabled())
+        panel.insert_button.click()
+        self.assertEqual(emitted, ['A'])
+        panel.search_edit.clear()
+        self.assertEqual(panel.table.rowCount(), 2)
+        self.assertEqual(self.editor.toPlainText(), before)
+
+    def test_project_library_uses_declared_files_and_unsaved_bib_then_invalidates(self):
+        self.editor.setPlainText('\\bibliography{one,two}\n\\cite{B}\n')
+        (self.root / 'one.bib').write_text('@book{A,title={First}}')
+        second = self.root / 'two.bib'
+        second.write_text('@book{B,title={Disk}}')
+        bib_editor = self.window._make_editor('@book{B,title={Draft Title},author={Lee}}')
+        bib_tab = EditorTab(editor=bib_editor, path=second)
+        self.window._add_tab(bib_tab, second.name)
+        self.window.editor_tabs.setCurrentWidget(self.editor)
+        before = {p: p.read_bytes() for p in (self.source, self.root / 'one.bib', second)}
+        panel = self.window.references_panel
+        with patch.object(self.window, 'compile_current') as compile_mock:
+            panel.load_button.click()
+            self.assertTrue(wait_until(lambda: self.window.citations._report is not None))
+            self.assertEqual(panel.reference_tabs.currentIndex(), 0)
+            panel.search_edit.setText('draft lee')
+            self.assertEqual(panel.table.rowCount(), 1)
+            self.assertEqual(panel.table.item(0, 0).text(), 'B')
+            self.assertIn('项目文献', panel.status_label.text())
+            self.assertIn('two.bib', panel.table.item(0, 4).text())
+            self.window.refresh_project_panels()
+            self.assertIn('two.bib', panel.library_path.text())
+            self.editor.insertPlainText('changed')
+            self.window.citations.invalidate()
+            self.assertEqual(panel.table.rowCount(), 0)
+            self.assertIn('快捷库', panel.status_label.text())
+            compile_mock.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertEqual(second.read_text(), '@book{B,title={Disk}}')
+
+    def test_history_preview_is_read_only_preserves_draft_view_undo_and_save_timer(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Old\n', 'saved')
+        self.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.editor.insertPlainText('Unsaved\n')
+        before = (self.editor.toPlainText(), self.editor.textCursor().position(),
+                  self.editor.document().revision(), self.editor.document().isUndoAvailable(),
+                  self.editor.verticalScrollBar().value())
+        self.tab.save_timer.start(60000)
+        def inspect(dialog):
+            self.assertIsInstance(dialog, HistoryDiffDialog)
+            self.assertTrue(dialog.diff_view.isReadOnly())
+            self.assertIn('-Old', dialog.diff_view.toPlainText())
+            self.assertIn('+Unsaved', dialog.diff_view.toPlainText())
+            self.assertFalse(self.tab.save_timer.isActive())
+            return QDialog.DialogCode.Rejected
+        self.window.refresh_project_panels()
+        self.window.history_panel.table.selectRow(0)
+        with patch.object(HistoryDiffDialog, 'exec', inspect), patch.object(self.window, 'compile_current') as compile_mock:
+            self.window.history_panel.compare_button.click()
+            compile_mock.assert_not_called()
+        self.assertEqual((self.editor.toPlainText(), self.editor.textCursor().position(),
+                          self.editor.document().revision(), self.editor.document().isUndoAvailable(),
+                          self.editor.verticalScrollBar().value()), before)
+        self.assertEqual(self.source.read_text(), 'Original\n')
+        self.assertTrue(self.tab.save_timer.isActive())
+
+    def test_history_preview_rejects_tampered_and_foreign_snapshots(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Old\n', 'saved')
+        snapshot.snapshot_path.write_text('Tampered')
+        other = self.root / 'other.tex'
+        other.write_text('other')
+        foreign = create_snapshot(other, 'other history', 'saved')
+        with patch.object(HistoryDiffDialog, 'exec') as dialog, patch('app.gui.project_panel_controller.QMessageBox.warning') as warning:
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+            self.window.project_panels.preview_history_snapshot(str(foreign.snapshot_path))
+            self.assertEqual(warning.call_count, 2)
+            dialog.assert_not_called()
+        self.assertEqual(self.editor.toPlainText(), 'Original\n')
+        self.assertEqual(self.source.read_text(), 'Original\n')
+
+
+    def test_history_empty_and_oversized_preview_never_restore_or_write(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Original\n', 'saved')
+        def inspect(dialog):
+            self.assertIn("相同", dialog.diff_view.toPlainText())
+            return QDialog.DialogCode.Rejected
+        with patch.object(HistoryDiffDialog, 'exec', inspect):
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+        self.editor.setPlainText('a' * 300000)
+        with patch.object(HistoryDiffDialog, 'exec') as dialog, patch('app.gui.project_panel_controller.QMessageBox.warning') as warning:
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+            warning.assert_called_once()
+            dialog.assert_not_called()
+        self.assertEqual(self.source.read_text(), 'Original\n')
+        self.assertEqual(self.editor.toPlainText(), 'a' * 300000)

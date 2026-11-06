@@ -350,3 +350,20 @@ def read_snapshot(snapshot: HistorySnapshot, *, expected_source: Path | None = N
         if snapshot not in current:
             raise HistoryError("Selected history entry changed or was removed")
         return _read_record(bucket, snapshot)[0]
+
+
+def history_difference(before: str, after: str) -> str:
+    """Bounded unified text diff: verified history -> captured editor, no I/O."""
+    from difflib import unified_diff
+
+    if before == after:
+        return ''
+    if len(before) + len(after) > 256 * 1024:
+        raise ValueError('Diff preview exceeds 256 Ki characters; no text was changed')
+    old_lines, new_lines = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    if len(old_lines) + len(new_lines) > 4000:
+        raise ValueError('Diff preview exceeds 4000 total lines; no text was changed')
+    output = []
+    for line in unified_diff(old_lines, new_lines, fromfile='history', tofile='current'):
+        output.append(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n')
+    return ''.join(output)

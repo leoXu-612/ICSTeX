@@ -7578,3 +7578,31 @@ runs. The application release tag remains81b1672; no published archive was chang
   写作成功，窗口已提到前台。测试字节不变，学生文稿未改；不扩大为全原生编译验收。
   复现证据在同日icstex-toolbar-check，交付收据在icstex-toolbar-fix-20261024。
   保留原失败及Qt诊断，无推送、公开发布或官网/feed变动。
+
+
+## 2026-11-06 - Offline reference search and verified history differences
+
+- Based on the locally delivered Beta 5 toolbar-fix source, implemented on
+  codex/offline-reference-history-20261106 in the existing isolated worktree.
+- Reused citation_syntax and the bounded citation-health worker for local title,
+  author, year and key search across explicitly loaded project libraries and
+  unsaved BibTeX buffers. Preserved quick-library scope, duplicate origins,
+  incomplete-coverage labels, existing insertion and stale-result guards.
+- Reused registered snapshot ownership/digest checks for a read-only history to
+  current-buffer diff. Preview does not restore, save or compile; preserves view,
+  undo and pending-save behavior. Input bound: 256 Ki characters / 4000 total lines.
+- Review regressions were fixed with tests: concatenated field delimiters,
+  project scope path persistence, narrow-panel metadata visibility, empty-library
+  explanation, and table-to-insert keyboard flow. New controls remain keyboard reachable.
+- Final focused checks: 58 passed. Full offscreen discovery: 2050 passed in
+  503.047s (command 505.328s), exit 0. compileall and diff checks passed.
+  App/tests Python identity before/after:
+  02ae003e267de68e5e6b7864c7593b15b379dd4546046315774a642f2e028c0c.
+- Original explicitly stopped run (wrapper exit -11; cause unestablished) and the
+  subsequent complete run with two GUI failures are retained, not relabelled as
+  passing. Synthetic offscreen screenshots and author self-review are evidence,
+  not native/student acceptance or independent review. Existing Qt/temp-path
+  diagnostics remain.
+- No user manuscripts opened or modified, no network/dependencies added, no
+  packaging/installation/push/release. Evidence:
+  ~/.codex/visualizations/2026/11/06/icstex-offline-reference-history/.

@@ -142,6 +142,8 @@ def connect_signals(window: "MainWindow") -> None:
     window.images_panel.insertRequested.connect(window.insert_existing_image)
     window.history_panel.refreshRequested.connect(window.refresh_project_panels)
     window.history_panel.restoreRequested.connect(window.restore_history_snapshot)
+    window.history_panel.compareRequested.connect(window.project_panels.preview_history_snapshot)
+    window.references_panel.loadRequested.connect(lambda: window.citations.request(show_report=False))
     window.history_panel.checkpointRequested.connect(window.project_checkpoint_action.trigger)
     window.history_panel.checkpointRestoreRequested.connect(window.restore_checkpoint_action.trigger)
 

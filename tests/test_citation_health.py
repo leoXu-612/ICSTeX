@@ -30,6 +30,7 @@ class CitationHealthTests(TestCase):
         before = {p: p.read_bytes() for p in self.scope.rglob("*") if p.is_file()}
         result = check_citations(self.request)
         self.assertTrue(result.stable)
+        self.assertEqual([entry.key for _path, entry in result.bibliography].count("Duplicate"), 2)
         self.assertTrue(result.complete)
         missing = self.issues(result, "citation_missing")[0]
         self.assertEqual(missing.key, "Missing")

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QMessageBox
 from shiboken6 import isValid
 
 from app.core.diagnostics import Diagnostic, analyze_project
-from app.core.history import list_snapshots
+from app.core.history import list_snapshots, read_snapshot, history_difference
 from app.core.asset_index import AssetIndex
 from app.core.file_observation import file_signature
 from app.core.import_metrics import import_metrics
@@ -222,6 +222,43 @@ class ProjectPanelController:
         if file_path.exists():
             window.open_file(file_path, line)
 
+    def preview_history_snapshot(self, snapshot_path: str) -> None:
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+
+        window = self.window
+        tab = window.current_tab()
+        if tab is None or tab.path is None or window.block_mode_action.isChecked():
+            window.statusBar().showMessage("请先选择历史所属的已保存源码文件。", 4000)
+            return
+        editor, source = tab.editor, tab.path
+        original, revision = editor.toPlainText(), editor.document().revision()
+        pending = tab.pending_compile_after_save
+        remaining = tab.save_timer.remainingTime() if tab.save_timer is not None else -1
+        window.documents.cancel_save_timer(tab)
+        dialog = None
+        try:
+            path = Path(snapshot_path).expanduser().absolute()
+            record = next((item for item in list_snapshots(source) if item.snapshot_path == path), None)
+            if record is None:
+                raise ValueError("所选历史不属于当前文件，未读取该路径。")
+            text = read_snapshot(record, expected_source=source)
+            difference = history_difference(text, original)
+            dialog = HistoryDiffDialog(source.name, record.created_at.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                                       difference, window)
+            dialog.exec()
+        except (OSError, ValueError) as exc:
+            if isValid(window):
+                QMessageBox.warning(window, "无法预览历史差异", f"原文保持不变。超长文本请使用外部比较工具。\n{exc}")
+        finally:
+            if dialog is not None and isValid(dialog):
+                dialog.deleteLater()
+            if (isValid(window) and isValid(editor) and not window.readiness._closed
+                    and window.tabs.get(id(editor)) is tab and tab.path == source
+                    and editor.document().revision() == revision and editor.toPlainText() == original
+                    and remaining >= 0 and not tab.save_timer.isActive()):
+                tab.pending_compile_after_save = pending
+                tab.save_timer.start(max(1, remaining))
+
     # --- panel refresh -----------------------------------------------------
 
     def refresh(self) -> None:
@@ -341,7 +378,7 @@ class ProjectPanelController:
             if "references" in domains:
                 window.references_panel.set_references(
                     self._bib_keys, undefined_citations(tex_text, self._bib_text),
-                    library_path=bib_path,
+                    library_path=bib_path, bib_text=self._bib_text,
                 )
             if "completion" in domains:
                 tab.editor.set_completion_context(

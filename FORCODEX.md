@@ -1,15 +1,14 @@
 # FORCODEX.md
 
-工具栏兼容修复及本机交付完成（2026-10-24）。
-工作树icstex-layout-install-20261024/ICSTeX；分支codex/toolbar-state-restore-20261024。
+离线文献检索与历史差异预览源码已完成（2026-11-06）。
+工作树icstex-layout-install-20261024/ICSTeX；分支codex/offline-reference-history-20261106。
+基于已交付的工具栏修复Beta5源码，保留restoreState先于TextFormattingController的顺序。
 
-旧窗口状态会将已移入写作功能区的命令栏重新拉伸，遮挡任务标签/内容。
-现先恢复窗口状态，再创建TextFormattingController。不要交换回这个顺序，
-也不要以清空用户设置代替兼容修复。新增旧状态/再次重启/缩放回归已通过。
-完整preflight、包内核验、备份替换和实际安装版打开/切换标签确认已完成，
-精确身份和证据见docs/PROJECT_STATE.md。应用停在本会话创建的toolbar-check.tex，
-“写作”页已提到前台；没有修改学生文稿。
+文献面板复用现有解析与后台引用检查，提供本地元数据检索、来源范围与只读完整信息；
+历史面板复用归属/摘要核验，提供历史→当前未保存文本的只读差异。不改原恢复语义。
+专项、完整离屏回归与合成预览已验证；精确结果和限制见docs/PROJECT_STATE.md。
+计划见docs/superpowers/plans/2026-11-06-offline-reference-history.md。
 
-保留Beta5现有功能、更新通道/序号和之前各版备份；无公开发布或推送授权。
-后续先读当前状态，不从旧Beta4或未修复的布局分支误打包。原主树及其他工作树不变。
-额度触顶即停，不用Credits或重置券，不调用代理；不得强退真实编辑窗口。
+只操作合成文件和隔离设置，未打开或修改用户文稿。无网络、新依赖、版本变更、打包、
+安装、推送或发布。现有安装版、旧分支及其他工作树保留原样；不从旧主树Beta4误打包。
+后续安装/原生验收按明确任务安排，不自动扩展云同步、OAuth或修订应用。

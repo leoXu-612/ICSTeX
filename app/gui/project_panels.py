@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.history import HistorySnapshot
+from app.core.citation_syntax import parse_bibliography
+from app.core.reference_search import ReferenceEntry, reference_entries, matching_references
 from app.core.image_assets import ImageAsset
 from app.core.latex_insertions import all_templates
 from app.core.latex_tools import LaTeXEngine
@@ -400,6 +402,7 @@ class BibImportDialog(QDialog):
 
 
 class ReferencesPanel(QWidget):
+    loadRequested = Signal()
     addReferenceRequested = Signal()
     importReferenceRequested = Signal()
     refreshRequested = Signal()
@@ -411,6 +414,11 @@ class ReferencesPanel(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("referencesPanel")
+        self._quick_entries = ()
+        self._project_entries = None
+        self._quick_identity = None
+        self._library_hint = "快捷库：未加载"
+        self._quick_hint = self._library_hint
         outer = QVBoxLayout(self)
         self.reference_tabs = QTabWidget()
         outer.addWidget(self.reference_tabs)
@@ -428,20 +436,41 @@ class ReferencesPanel(QWidget):
         buttons.addWidget(self.refresh_button)
         layout.addLayout(buttons)
 
+        self.load_button = QPushButton("加载项目文献")
+        self.load_button.setToolTip("只读加载项目声明的文献库及未保存的 BibTeX；不联网、不保存、不编译。")
+        self.load_button.clicked.connect(self.loadRequested.emit)
+        layout.addWidget(self.load_button)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("搜索标题、作者、年份或 Bib key")
+        self.search_edit.setAccessibleName("本地文献检索")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._filter_references)
+        layout.addWidget(self.search_edit)
+
         self.library_path = QLineEdit()
         self.library_path.setReadOnly(True)
-        self.library_path.setAccessibleName("快捷库实际读取路径")
+        self.library_path.setAccessibleName("当前文献检索范围的实际读取路径")
         self.library_path.setPlaceholderText("打开已保存文档后显示快捷库路径")
         layout.addWidget(self.library_path)
 
-        self.table = QTableWidget(0, 1)
-        self.table.setHorizontalHeaderLabels(["Bib key"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Bib key", "标题", "作者", "年份", "来源"])
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setWordWrap(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setTabKeyNavigation(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
         layout.addWidget(self.table)
+        self.reference_detail = QPlainTextEdit()
+        self.reference_detail.setReadOnly(True)
+        self.reference_detail.setAccessibleName("所选文献的完整信息")
+        self.reference_detail.setMaximumHeight(110)
+        self.table.itemSelectionChanged.connect(self._show_reference_detail)
+        layout.addWidget(self.reference_detail)
 
         self.status_label = QLabel("未加载引用")
         self.status_label.setObjectName("panelHint")
@@ -456,7 +485,10 @@ class ReferencesPanel(QWidget):
         self.check_button.setToolTip("只读检查当前项目引用；不保存、不编译、不联网。")
         self.check_button.clicked.connect(self.checkRequested.emit)
         layout.addWidget(self.check_button)
-        self.reference_tabs.addTab(library, "快捷库")
+        self.reference_tabs.addTab(library, "文献检索")
+        QWidget.setTabOrder(self.table, self.insert_button)
+        QWidget.setTabOrder(self.insert_button, self.reference_detail)
+        QWidget.setTabOrder(self.reference_detail, self.check_button)
 
         health = QWidget()
         health_layout = QVBoxLayout(health)
@@ -506,16 +538,52 @@ class ReferencesPanel(QWidget):
         self.insert_button.clicked.connect(self._emit_cite)
         self.table.cellDoubleClicked.connect(lambda _row, _column: self._emit_cite())
 
-    def set_references(self, keys: list[str], undefined: set[str] | None = None, *, library_path: Path | None = None) -> None:
-        self.library_path.setText(str(library_path) if library_path is not None else "")
+    def set_references(self, keys: list[str], undefined: set[str] | None = None, *,
+                       library_path: Path | None = None, bib_text: str = "") -> None:
+        if self._project_entries is None:
+            self.library_path.setText(str(library_path) if library_path is not None else "")
+        identity = (tuple(keys), library_path, bib_text)
+        changed = identity != self._quick_identity
+        if changed:
+            self._quick_identity = identity
+            scan = parse_bibliography(bib_text)
+            rows = reference_entries(scan.entries, library_path) if library_path else ()
+            known = {row.key for row in rows}
+            self._quick_entries = rows + tuple(ReferenceEntry(key, source=library_path) for key in keys if key not in known)
+            self._quick_hint = ("快捷库：当前文件目录的 references.bib；点击“加载项目文献”或“检查引用”查看项目声明的文献库。"
+                                + ("未读取到条目不代表项目没有引用。" if not self._quick_entries else "")
+                                + ("部分 BibTeX 未解析，仅显示已识别条目。" if not scan.complete else ""))
+        if self._project_entries is None and changed:
+            self._library_hint = self._quick_hint
+            self._filter_references()
+
+    def _show_reference_detail(self):
+        row = self.table.currentRow()
+        if row < 0 or not self.table.selectedItems():
+            self.reference_detail.clear()
+            return
+        values = [self.table.item(row, column).text() for column in range(5)]
+        self.reference_detail.setPlainText("\n".join(
+            f"{label}：{value}" for label, value in zip(("Bib key", "标题", "作者", "年份", "来源"), values)))
+
+    def _filter_references(self, *_args) -> None:
+        entries = self._quick_entries if self._project_entries is None else self._project_entries
+        rows = matching_references(entries, self.search_edit.text())
+        blocked = self.table.blockSignals(True)
         self.table.setRowCount(0)
-        for key in keys:
-            row = self.table.rowCount()
+        for row, entry in enumerate(rows):
             self.table.insertRow(row)
-            self.table.setItem(row, 0, QTableWidgetItem(key))
-        message = f"快捷库：{len(keys)} 条。" if keys else "此快捷库未读取到条目；不代表项目没有引用。"
-        self.status_label.setText(message + "本面板按当前文件目录读取 bib/references.bib 或 references.bib。"
-            "点“检查引用”查看项目实际声明的文献库；不会自动合并或更改写入位置。")
+            source = f"{entry.source}:{entry.line}" if entry.source else ""
+            for column, value in enumerate((entry.key, entry.title, entry.author, entry.year, source)):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.table.setItem(row, column, item)
+        self.table.blockSignals(blocked)
+        self.reference_detail.clear()
+        self.insert_button.setEnabled(bool(rows))
+        if rows:
+            self.table.selectRow(0)
+        self.status_label.setText(f"{len(rows)} / {len(entries)} 条 · {self._library_hint} 字段按原文显示，不展开 BibTeX 宏。")
         self.status_label.setWordWrap(True)
 
     _CITATION_RULES = {
@@ -542,6 +610,11 @@ class ReferencesPanel(QWidget):
     }
 
     def set_check_pending(self, message, *, busy=False):
+        self._project_entries = None
+        quick_path = self._quick_identity[1] if self._quick_identity else None
+        self.library_path.setText(str(quick_path) if quick_path else "")
+        self._library_hint = self._quick_hint
+        self._filter_references()
         self.citation_report = None
         self._citation_checked_at = ""
         self.health_table.setRowCount(0)
@@ -556,6 +629,13 @@ class ReferencesPanel(QWidget):
         self._citation_scope = scope
         self._citation_checked_at = checked_at
         self.citation_report = report
+        self._project_entries = tuple(row for path, entry in report.bibliography
+                                      for row in reference_entries((entry,), path))
+        fallback = any(item.rule == "library_fallback" for item in report.items)
+        coverage = "支持的静态声明" if report.complete else "范围不完整，仅列出已读取条目"
+        self._library_hint = f"项目文献：{coverage}" + ("；使用约定位置回退库" if fallback else "")
+        self.library_path.setText("；".join(str(path) for path in sorted({path for path, _entry in report.bibliography})))
+        self._filter_references()
         self.health_table.blockSignals(True)
         self.health_table.clearSelection()
         self.health_table.setRowCount(len(report.items))
@@ -610,9 +690,9 @@ class ReferencesPanel(QWidget):
             self.locationRequested.emit(row, location)
 
     def _emit_cite(self) -> None:
-        selected = self.table.selectedItems()
-        if selected:
-            self.citeRequested.emit(selected[0].text())
+        row = self.table.currentRow()
+        if row >= 0 and self.table.item(row, 0):
+            self.citeRequested.emit(self.table.item(row, 0).text())
 
 
 class OutlinePanel(QWidget):
@@ -685,6 +765,7 @@ class OutlinePanel(QWidget):
 
 
 class HistoryPanel(QWidget):
+    compareRequested = Signal(str)
     refreshRequested = Signal()
     restoreRequested = Signal(str)
     checkpointRequested = Signal()
@@ -697,12 +778,17 @@ class HistoryPanel(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 
-        buttons = QHBoxLayout()
+        buttons = ButtonFlowLayout()
         self.refresh_button = QPushButton("刷新")
+        self.compare_button = QPushButton("与当前文本比较")
+        self.compare_button.setEnabled(False)
+        self.compare_button.setToolTip("只读比较所选历史与当前编辑器，包含未保存修改；不恢复、不保存、不编译。")
+        self.compare_button.clicked.connect(self._emit_compare)
         self.restore_button = QPushButton("恢复")
         self.restore_button.setObjectName("primaryButton")
         self.restore_button.setStyleSheet(PRIMARY_BUTTON_STATE_STYLE)
         buttons.addWidget(self.refresh_button)
+        buttons.addWidget(self.compare_button)
         buttons.addWidget(self.restore_button)
         layout.addLayout(buttons)
 
@@ -743,6 +829,14 @@ class HistoryPanel(QWidget):
             f"{len(snapshots)} 个文本快照（恢复时核对摘要）" if snapshots else "暂无文本快照"))
         self.status_label.setWordWrap(True)
         self.restore_button.setEnabled(bool(snapshots) and not error)
+        self.compare_button.setEnabled(bool(snapshots) and not error)
+
+    def _emit_compare(self) -> None:
+        row = self.table.currentRow()
+        if row >= 0:
+            value = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if isinstance(value, str):
+                self.compareRequested.emit(value)
 
     def _emit_restore(self) -> None:
         selected = self.table.selectedItems()

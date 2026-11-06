@@ -2676,16 +2676,16 @@ class WorkbenchVisualSmokeTests(TestCase):
                         application.processEvents()
                         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                         controls = ((panel.add_button, panel.import_button, panel.refresh_button,
-                                     panel.insert_button, panel.check_button) if tab_index == 0 else
+                                     panel.load_button, panel.search_edit, panel.insert_button, panel.check_button) if tab_index == 0 else
                                     (panel.check_refresh_button, panel.check_cancel_button, panel.check_locate_button))
                         for control in controls:
                             scroll.ensureWidgetVisible(control)
                             application.processEvents()
                             rect = control.rect()
                             rect.moveTopLeft(control.mapTo(scroll.viewport(), rect.topLeft()))
-                            self.assertTrue(scroll.viewport().rect().contains(rect), (scale, control.text(), rect))
+                            self.assertTrue(scroll.viewport().rect().contains(rect), (scale, control.objectName(), rect))
                             self.assertTrue(control.visibleRegion().contains(control.rect()),
-                                            (scale, control.text(), control.visibleRegion().boundingRect()))
+                                            (scale, control.objectName(), control.visibleRegion().boundingRect()))
                             self.assertGreaterEqual(control.width(), control.sizeHint().width())
                 with self.subTest(scale=scale, detail=True):
                     self.assertIn(key, panel.check_detail.toPlainText())

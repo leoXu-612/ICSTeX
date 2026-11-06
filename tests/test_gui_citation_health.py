@@ -190,7 +190,14 @@ class CitationHealthGuiTests(TestCase):
         QTest.keyClick(panel.table, Qt.Key.Key_Backtab)
         self.assertIs(self.app.focusWidget(), panel.library_path)
         QTest.keyClick(panel.library_path, Qt.Key.Key_Backtab)
+        self.assertIs(self.app.focusWidget(), panel.search_edit)
+        QTest.keyClick(panel.search_edit, Qt.Key.Key_Backtab)
+        self.assertIs(self.app.focusWidget(), panel.load_button)
+        QTest.keyClick(panel.load_button, Qt.Key.Key_Backtab)
         self.assertIs(self.app.focusWidget(), panel.refresh_button)
+        panel.insert_button.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(panel.insert_button, Qt.Key.Key_Tab)
+        self.assertIs(self.app.focusWidget(), panel.reference_detail)
 
     def test_external_change_and_navigation_recheck_reject_stale_line(self):
         self.wait_for(lambda: not self.window.dependencies.is_busy)

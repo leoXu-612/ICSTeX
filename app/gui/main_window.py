@@ -641,11 +641,26 @@ class MainWindow(QMainWindow):
                 or self.pdf_panel.current_logical_key != displayed.root_file
                 or previous != displayed
             )
-            self.displayed_pdfs[displayed.root_file] = displayed
             if needs_reload:
+                release = None
+                manager = self.compile_managers.get(displayed.root_file)
+                if manager is not None and displayed.purpose is BuildPurpose.PREVIEW:
+                    release = manager.retain_preview_pdf(displayed.path)
+                    if release is None:
+                        # A newer worker publication won the race with this Qt callback.
+                        self._update_pdf_action_state()
+                        return
                 identity = self.compile.display_identity_for(displayed)
                 options = {"content_identity": identity} if identity is not None else {}
-                self.pdf_panel.load_pdf(displayed.path, logical_key=displayed.root_file, **options)
+                try:
+                    self.pdf_panel.load_pdf(displayed.path, logical_key=displayed.root_file, **options)
+                    if release is not None:
+                        self.pdf_panel.keep_preview_file(displayed.path, release)
+                        release = None
+                finally:
+                    if release is not None:
+                        release()
+            self.displayed_pdfs[displayed.root_file] = displayed
         else:
             if root is not None:
                 self.displayed_pdfs.pop(root, None)

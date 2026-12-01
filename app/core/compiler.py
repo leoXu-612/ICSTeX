@@ -7,12 +7,14 @@ from itertools import count
 import logging
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
 from typing import Callable
+from uuid import uuid4
 
 from app.core.latex_tools import LaTeXEngine, LaTeXToolchain, detect_toolchain
 from app.core.log_parser import LaTeXError, parse_latex_errors, parse_log_file, parse_reference_warnings
@@ -29,8 +31,8 @@ from app.core.paths import (
 )
 from app.core.process_env import latex_subprocess_env
 from app.core.macos_compiler_sandbox import macos_sandbox_launch
-from app.core.project_dependencies import read_project_bytes, read_recorder_dependencies
-from app.core.warm_preview import WarmCancelled, WarmPreview, WarmTimeout, prepare_include_directories
+from app.core.project_dependencies import read_project_bytes, read_recorder_dependencies, safe_project_input
+from app.core.warm_preview import PreviewArtifacts, WarmCancelled, WarmPreview, WarmTimeout, prepare_include_directories
 
 
 logger = logging.getLogger(__name__)
@@ -187,6 +189,16 @@ class CompileManager:
         self._last_preview_search: tuple[Path | None, str | None] | None = None
         self._warm: WarmPreview | None = None
         self._warm_workers: set[WarmPreview] = set()
+        self._interactive_root = self.root_file
+        self._interactive_output = self.preview_output_dir / ("work-" + uuid4().hex)
+        self._workspace_lock = threading.Lock()
+        self._workspace_id: tuple[int, int] | None = None
+        self._retire_cleanup_started = False
+        self._retire_cleanup_done = threading.Event()
+        self._preview_artifacts: PreviewArtifacts | None = None
+        self._reader_artifacts: dict[Path, PreviewArtifacts] = {}
+        self._reader_counts: dict[Path, int] = {}
+        self._last_successful_preview: Path | None = None
 
     def set_interactive_preview(self, enabled: bool) -> None:
         with self._lock:
@@ -202,9 +214,10 @@ class CompileManager:
             self._prewarm_locked()
 
     def _prewarm_locked(self) -> None:
-        if not self._interactive_preview or self._retired or self._running or self._stop_requested:
+        if (not self._interactive_preview or self._retired or self._running or self._stop_requested
+                or any(worker.draining_job for worker in self._warm_workers)):
             return
-        eligible = (self.engine is LaTeXEngine.XELATEX and not self.restricted_io
+        eligible = (self.root_file == self._interactive_root and self.engine is LaTeXEngine.XELATEX and not self.restricted_io
                     and self.toolchain.xelatex and self.toolchain.latexmk)
         if self._warm is not None:
             if (eligible and self._warm.root == self.root_file and self._warm.toolchain == self.toolchain
@@ -212,7 +225,8 @@ class CompileManager:
                 return
             self._discard_warm_locked()
         if eligible:
-            worker = WarmPreview(self.root_file, self.toolchain, self._preview_overlay,
+            worker = WarmPreview(self.root_file, self._interactive_output, self._prepare_workspace,
+                                 self.toolchain, self._preview_overlay,
                                  self._signal_process_tree, self._warm_finished)
             self._warm_workers.add(worker)
             self._warm = worker
@@ -230,6 +244,91 @@ class CompileManager:
                 self._warm = None
             if not self._warm_workers and not self._running and not self._launch_count:
                 self._stop_requested = False
+            if self._pending_request is not None and not self._stop_requested:
+                self._drain_locked()
+            self._retire_workspace_locked()
+
+    def _prepare_workspace(self) -> None:
+        path = self._interactive_output
+        with self._workspace_lock:
+            if safe_project_input(self._interactive_root.parent, path, allow_internal=True) != path:
+                raise PermissionError("Invalid interactive preview workspace")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                existing = path.stat()
+                if self._workspace_id != (existing.st_dev, existing.st_ino):
+                    raise PermissionError("Interactive preview workspace was replaced")
+            else:
+                created = path.stat()
+                self._workspace_id = (created.st_dev, created.st_ino)
+
+    def _retire_workspace_locked(self) -> None:
+        if (not self._retired or self._retire_cleanup_started or self._warm_workers
+                or self._running or self._launch_count):
+            return
+        self._retire_cleanup_started = True
+        if self._workspace_id is None:
+            self._retire_cleanup_done.set()
+            return
+
+        def remove_workspace() -> None:
+            path = self._interactive_output
+            try:
+                current = path.lstat()
+                if (self._workspace_id == (current.st_dev, current.st_ino)
+                        and safe_project_input(self._interactive_root.parent, path, allow_internal=True) == path):
+                    shutil.rmtree(path)
+            except FileNotFoundError:
+                pass  # Clean Cache may already have removed this workspace.
+            except OSError:
+                logger.warning("Could not remove retired interactive preview workspace", exc_info=True)
+            finally:
+                self._retire_cleanup_done.set()
+
+        threading.Thread(target=remove_workspace, daemon=True).start()
+
+    def retain_preview_pdf(self, path: str | Path) -> Callable[[], None] | None:
+        """Pin a reader pair before opening it; release after switching or clearing."""
+        path = Path(path)
+        with self._lock:
+            if path not in self._reader_artifacts:
+                if (path.parent.name.startswith("result-") and path.parent.parent.name == "build"
+                        and path.parent.parent.parent.parent.name == "preview"
+                        and path.parent.parent.parent.parent.parent.name == ".icstex"):
+                    return None  # Superseded, or published by a different manager.
+                return lambda: None  # Ordinary PDF, outside our retention policy.
+            if (self._retired or self._preview_artifacts is not self._reader_artifacts[path]
+                    or not self._reader_artifacts[path].intact()):
+                return None
+            self._reader_counts[path] = self._reader_counts.get(path, 0) + 1
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with self._lock:
+                if released:
+                    return
+                released = True
+                self._reader_counts[path] -= 1
+                obsolete = self._unreferenced_locked(path)
+            if obsolete is not None:
+                obsolete.discard()
+
+        return release
+
+    def _unreferenced_locked(self, path: Path) -> PreviewArtifacts | None:
+        if self._reader_counts.get(path) or (self._preview_artifacts and self._preview_artifacts.pdf == path):
+            return None
+        self._reader_counts.pop(path, None)
+        return self._reader_artifacts.pop(path, None)
+
+    def _replace_latest_locked(self, artifacts: PreviewArtifacts | None) -> PreviewArtifacts | None:
+        previous, self._preview_artifacts = self._preview_artifacts, artifacts
+        if artifacts is not None:
+            self._reader_artifacts[artifacts.pdf] = artifacts
+        return self._unreferenced_locked(previous.pdf) if previous is not None else None
 
     @property
     def pdf_file(self) -> Path:
@@ -248,6 +347,8 @@ class CompileManager:
         return self.preview_output_dir if selected is BuildPurpose.PREVIEW else self.output_dir
 
     def pdf_file_for(self, purpose: BuildPurpose | str) -> Path:
+        if BuildPurpose(purpose) is BuildPurpose.PREVIEW and self._last_successful_preview is not None:
+            return self._last_successful_preview
         return built_pdf_for(self.root_file, self.output_dir_for(purpose))
 
     def log_file_for(self, purpose: BuildPurpose | str) -> Path:
@@ -290,9 +391,13 @@ class CompileManager:
 
     def _request_locked(self, purpose: BuildPurpose, deadline: float) -> _CompileRequest:
         self._request_sequence += 1
+        output = self.output_dir_for(purpose)
+        if (purpose is BuildPurpose.PREVIEW and self._interactive_preview and self.root_file == self._interactive_root and not self.restricted_io
+                and self.engine is LaTeXEngine.XELATEX and self.toolchain.xelatex and self.toolchain.latexmk):
+            output = self._interactive_output
         return _CompileRequest(
             CompileJobKey(
-                self.root_file, self.output_dir_for(purpose), purpose, self.engine,
+                self.root_file, output, purpose, self.engine,
                 self.toolchain, self.restricted_io, self._source_revision,
                 self._dependency_generation,
             ),
@@ -306,6 +411,8 @@ class CompileManager:
         for previous in (self._scheduled_request, self._pending_request):
             if previous is not None and previous.sequence > request.sequence:
                 request = previous
+        if purpose is request.key.purpose:
+            return request
         return replace(request, key=replace(
             request.key, purpose=purpose, output_dir=self.output_dir_for(purpose),
         ))
@@ -322,7 +429,16 @@ class CompileManager:
         self._pending_request = request
         self._pending_purpose = request.key.purpose
 
+    def _output_draining_locked(self, request: _CompileRequest) -> bool:
+        return any(worker.draining_job and worker.output == request.key.output_dir
+                   for worker in self._warm_workers)
+
+    def _clear_pending_locked(self) -> None:
+        self._pending_request = None
+        self._pending_purpose = None
+
     def _arm_locked(self, request: _CompileRequest) -> None:
+        self._clear_pending_locked()
         self._clear_timer_locked()
         self._scheduled_request = request
         self._scheduled_purpose = request.key.purpose
@@ -335,6 +451,7 @@ class CompileManager:
         self._timer.start()
 
     def _launch_locked(self, request: _CompileRequest) -> None:
+        self._clear_pending_locked()
         self._launch_count += 1
         self._idle_event.clear()
         threading.Thread(target=self._run_async, args=(request,), daemon=True).start()
@@ -343,12 +460,15 @@ class CompileManager:
         if self._running or self._launch_count:
             return
         request = self._pending_request
-        self._pending_request = None
-        self._pending_purpose = None
+        if request is not None and self._output_draining_locked(request):
+            self._idle_event.set()
+            return
+        self._clear_pending_locked()
         if request is not None and not self._retired and not self._stop_requested:
             self._arm_locked(request)
         self._stop_requested = False
         self._idle_event.set()
+        self._retire_workspace_locked()
 
     def schedule_compile(
         self,
@@ -363,7 +483,7 @@ class CompileManager:
                 selected, time.monotonic() + self.debounce_ms / 1000,
             ))
             selected = request.key.purpose
-            if self._running or self._launch_count:
+            if self._running or self._launch_count or self._output_draining_locked(request):
                 self._clear_timer_locked()
                 self._queue_locked(self._merge_request_locked(request))
             else:
@@ -377,7 +497,7 @@ class CompileManager:
                 return
             request = self._merge_request_locked(self._request_locked(selected, time.monotonic()))
             self._clear_timer_locked()
-            if self._running or self._launch_count:
+            if self._running or self._launch_count or self._output_draining_locked(request):
                 self._queue_locked(request)
             else:
                 self._launch_locked(request)
@@ -390,7 +510,7 @@ class CompileManager:
             self._clear_timer_locked()
             if request is None or request.cancel_generation != self._cancel_generation:
                 return
-            if self._running or self._launch_count:
+            if self._running or self._launch_count or self._output_draining_locked(request):
                 self._queue_locked(self._merge_request_locked(request))
             else:
                 self._launch_locked(request)
@@ -427,12 +547,13 @@ class CompileManager:
             ):
                 return None
             selected = request.key.purpose
-            if self._running:
+            if self._running or self._output_draining_locked(request):
                 self._queue_locked(self._merge_request_locked(request))
                 self._log(f"编译正在进行；已排队一次{self._purpose_label(self._pending_purpose)}。")
                 return None
             if _request is None:
                 self._clear_timer_locked()
+                self._clear_pending_locked()
             self._running = True
             self._active_purpose = selected
             self._active_job_key = request.key
@@ -440,6 +561,8 @@ class CompileManager:
             self._idle_event.clear()
 
         build_id = next(_BUILD_IDS)
+        interactive = selected is BuildPurpose.PREVIEW and request.key.output_dir == self._interactive_output
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
         successful = False
         try:
             if self.on_started:
@@ -467,7 +590,7 @@ class CompileManager:
                                               recorder or (), result.pdf_file if result.ok else None)
                         if before is not None else None)
             identity = None
-            if result.ok:
+            if result.ok and not interactive:
                 identity = (capture_pdf_identity(result.pdf_file, self.project_scope,
                     observation=evidence.pdf, observed_from=pdf_signature) if evidence and evidence.pdf else
                     capture_pdf_identity(result.pdf_file, self.project_scope))
@@ -476,9 +599,26 @@ class CompileManager:
                         if selected is BuildPurpose.FINAL else None)
             result = replace(result, job_key=request.key, recorder_inputs=recorder,
                              input_evidence=evidence, tool_versions=versions, pdf_identity=identity)
+            if interactive:
+                result = self._finish_interactive(result, deadline)
+            elif selected is BuildPurpose.PREVIEW and result.ok:
+                with self._lock:
+                    self._last_successful_preview = result.pdf_file
+                    obsolete = self._replace_latest_locked(None)
+                if obsolete is not None:
+                    obsolete.discard()
             successful = result.outcome is CompileOutcome.SUCCESS
-            if self.on_finished:
-                self.on_finished(result)
+            callback = self.on_finished
+            if callback is not None:
+                if not interactive:
+                    callback(result)
+                else:
+                    # A notification error after publication cannot roll back
+                    # the accepted reader or turn this build into a failure.
+                    try:
+                        callback(result)
+                    except Exception:
+                        logger.exception("Interactive preview completion callback failed")
             return result
         except Exception as exc:  # noqa: BLE001 - must never crash the Qt loop
             logger.exception("编译过程发生内部错误")
@@ -501,19 +641,50 @@ class CompileManager:
                 self._drain_locked()
                 if not successful:
                     self._discard_warm_locked()
-                    if selected is BuildPurpose.PREVIEW:
+                    if interactive:
                         self._last_preview_search = None
                 elif request.cancel_generation == self._cancel_generation:
                     self._prewarm_locked()
 
-    def discard_pending_preview(self) -> None:
+    def _finish_interactive(self, result: CompileResult, deadline: float | None) -> CompileResult:
+        previous = self.pdf_file_for(BuildPurpose.PREVIEW)
+        if not result.ok:
+            return replace(result, pdf_file=previous)
+        with self._lock:
+            latest = self._preview_artifacts
+        artifacts = PreviewArtifacts.capture(result.pdf_file, latest)
+        with ExitStack() as cleanup:
+            if artifacts is not latest:
+                cleanup.callback(artifacts.discard)
+            identity = capture_pdf_identity(artifacts.pdf, self.project_scope)
+            # Publishing the reader path is the commit point. No TeX process
+            # or other manager writes it. Stop wins until this lock is taken.
+            with self._lock:
+                if self._stop_requested or self._retired:
+                    return replace(result, outcome=CompileOutcome.STOPPED, returncode=-15,
+                                   pdf_file=previous, stderr="快速预览已停止。")
+                if deadline is not None and time.monotonic() >= deadline:
+                    return replace(result, outcome=CompileOutcome.TIMEOUT, returncode=-15,
+                                   pdf_file=previous, stderr="快速预览超时。")
+                published = replace(result, pdf_file=artifacts.pdf, pdf_identity=identity)
+                obsolete = self._replace_latest_locked(artifacts)
+                self._last_successful_preview = artifacts.pdf
+                cleanup.pop_all()
+        if obsolete is not None:
+            obsolete.discard()
+        return published
+
+    def discard_pending_preview(self) -> bool:
         """Drop obsolete automatic work while preserving an active job or queued FINAL."""
         with self._lock:
+            removed = False
             if self._scheduled_purpose is BuildPurpose.PREVIEW:
                 self._clear_timer_locked()
+                removed = True
             if self._pending_purpose is BuildPurpose.PREVIEW:
-                self._pending_request = None
-                self._pending_purpose = None
+                self._clear_pending_locked()
+                removed = True
+            return removed
 
     def cancel_pending(self) -> None:
         with self._lock:
@@ -589,7 +760,10 @@ class CompileManager:
             return False
         with self._lock:
             draining = self._warm_workers - {self._warm}
-        return all(worker.done.wait(max(0.0, deadline - time.monotonic())) for worker in draining)
+            retired = self._retired
+        if not all(worker.done.wait(max(0.0, deadline - time.monotonic())) for worker in draining):
+            return False
+        return not retired or self._retire_cleanup_done.wait(max(0.0, deadline - time.monotonic()))
 
     def retire(self, timeout: float = 1.5) -> bool:
         """Permanently reject new work and suppress callbacks from this manager."""
@@ -597,8 +771,13 @@ class CompileManager:
             self._retired = True
             self.on_started = None
             self.on_finished = None
+            obsolete = self._replace_latest_locked(None)
+            self._retire_workspace_locked()
+        if obsolete is not None:
+            obsolete.discard()
+        deadline = time.monotonic() + max(0.0, timeout)
         stopped = self.stop_current(timeout)
-        return stopped or self.wait_until_idle(0)
+        return stopped or self.wait_until_idle(max(0.0, deadline - time.monotonic()))
 
     def _run_compile(
         self,
@@ -614,7 +793,10 @@ class CompileManager:
         restricted_io = key.restricted_io if key is not None else self.restricted_io
         project_scope = self.project_scope
         output_dir = key.output_dir if key is not None else self.output_dir_for(purpose)
-        output_dir.mkdir(parents=True, exist_ok=True)
+        if purpose is BuildPurpose.PREVIEW and output_dir == self._interactive_output:
+            self._prepare_workspace()
+        else:
+            output_dir.mkdir(parents=True, exist_ok=True)
         pdf_file = built_pdf_for(self.root_file, output_dir)
         log_file = built_log_for(self.root_file, output_dir)
 
@@ -639,7 +821,8 @@ class CompileManager:
         preparation = PreviewPreparation()
         if purpose is BuildPurpose.PREVIEW and self.preview_preparer is not None:
             try:
-                preparation = self.preview_preparer(self.root_file, output_dir)
+                # Asset preparation is scoped to the logical preview build.
+                preparation = self.preview_preparer(self.root_file, self.preview_output_dir)
                 if preparation.message:
                     self._log(preparation.message)
             except Exception as exc:  # noqa: BLE001 - preview safely uses originals
@@ -672,7 +855,7 @@ class CompileManager:
             # A different TEXINPUTS/manifest can shadow a recorded input
             # without changing that file. latexmk cannot infer this from FLS.
             with self._lock:
-                interactive = self._interactive_preview
+                interactive = output_dir == self._interactive_output
                 search_changed = self._last_preview_search != preview_search
             if interactive:
                 prepare_include_directories(self.root_file, output_dir)
@@ -709,7 +892,7 @@ class CompileManager:
             eligible = (purpose is BuildPurpose.PREVIEW and not restricted_io
                         and engine is LaTeXEngine.XELATEX and command[0] == toolchain.latexmk
                         and "-norc" in command and "-xelatex" in command and command[-1] == str(self.root_file)
-                        and output_dir == self.preview_output_dir
+                        and output_dir == self._interactive_output
                         and (key is None or key.root_file == self.root_file))
             with self._lock:
                 stop_requested = self._stop_requested or self._retired
@@ -775,7 +958,7 @@ class CompileManager:
             )
         except WarmTimeout:
             return self._simple_result(
-                build_id, CompileOutcome.TIMEOUT, returncode=-15, stderr="编译超时，已终止进程。",
+                build_id, CompileOutcome.TIMEOUT, returncode=-15, stderr="编译超时，已请求终止进程。",
                 purpose=purpose, duration_seconds=time.perf_counter() - start,
             )
         except OSError as exc:
@@ -820,7 +1003,7 @@ class CompileManager:
         else:
             outcome = CompileOutcome.SUCCESS
 
-        if purpose is BuildPurpose.PREVIEW:
+        if purpose is BuildPurpose.PREVIEW and output_dir == self._interactive_output:
             with self._lock:
                 self._last_preview_search = preview_search if outcome is CompileOutcome.SUCCESS else None
 
@@ -884,12 +1067,13 @@ class CompileManager:
         duration_seconds: float = 0,
         purpose: BuildPurpose = BuildPurpose.FINAL,
     ) -> CompileResult:
-        output_dir = self.output_dir_for(purpose)
+        key = self.active_job_key
+        output_dir = key.output_dir if key and key.purpose is purpose else self.output_dir_for(purpose)
         return CompileResult(
             root_file=self.root_file,
             output_dir=output_dir,
             pdf_file=self.pdf_file_for(purpose),
-            log_file=self.log_file_for(purpose),
+            log_file=built_log_for(self.root_file, output_dir),
             command=command or [],
             returncode=returncode,
             stdout="",

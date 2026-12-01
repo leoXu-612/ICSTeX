@@ -4,50 +4,13 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import OrderedDict
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, Slot
 from PySide6.QtGui import QImage, QPainter, QPalette, QRegion
 from PySide6.QtPdf import QPdfDocument, QPdfPageRenderer
 from PySide6.QtPdfWidgets import QPdfView
 from shiboken6 import delete
 
-
-class _PageWorker(QObject):
-    ready = Signal(int, int, QImage)
-
-    def __init__(self, document):
-        super().__init__()
-        self.document = document
-        self.renderer = None
-
-    @Slot(int, int, QSize)
-    def request(self, epoch, page, size):
-        # Construct Qt's queued, SingleThreaded renderer *on this thread*.
-        # PDFium runs in C++ without a Python call holding the GUI's GIL.
-        if self.renderer is None:
-            self.renderer = QPdfPageRenderer(self)
-            self.renderer.setDocument(self.document)
-            self.renderer.pageRendered.connect(self._rendered)
-        self.epoch = epoch
-        if not self.renderer.requestPage(page, size):
-            self.ready.emit(epoch, page, QImage())
-
-    def _rendered(self, page, _size, image, _options, _request):
-        self.page = page
-        self.image = QImage(image)
-        # After the native result event returns we own its sole raster. Flatten
-        # in place, without a second full-page composition surface or GUI work.
-        QTimer.singleShot(0, self, self._finish)
-
-    @Slot()
-    def _finish(self):
-        image = self.image
-        self.image = None
-        if image.format() in (QImage.Format.Format_ARGB32, QImage.Format.Format_ARGB32_Premultiplied):
-            with QPainter(image) as painter:
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
-                painter.fillRect(image.rect(), Qt.GlobalColor.white)
-            image.reinterpretAsFormat(QImage.Format.Format_RGB32)
-        self.ready.emit(self.epoch, self.page, image)
+from app.gui.pdf_prefetch_worker import PdfSnapshot, RenderJob, RenderQueue
 
 
 class AdjacentPagePreview(QObject):
@@ -55,16 +18,18 @@ class AdjacentPagePreview(QObject):
     # the speculative output reserved before dispatch. Qt owns its own cache.
     BYTE_LIMIT = 32 * 1024 * 1024
     DELAY_MS = 20
-    request = Signal(int, int, QSize)
 
-    def __init__(self, view, page_size_and_scale):
+    def __init__(self, view, page_size_and_scale, loaded_source):
         super().__init__(view)  # The panel destroys its view stack before the PDF.
         self.view = view
         self.document = view.document()
         self.page_size_and_scale = page_size_and_scale
         self.stock = view.findChild(QPdfPageRenderer, options=Qt.FindChildOption.FindDirectChildrenOnly)
-        self.worker = None
-        self.thread = None
+        self.loaded_source = loaded_source
+        self.snapshot = None
+        self.owner = object()
+        self.queue = RenderQueue.instance()
+        self.queue.delivered.connect(self._prepared_ready)
         self.enabled = True
         self.flight = None
         self.epoch = 0
@@ -87,7 +52,7 @@ class AdjacentPagePreview(QObject):
         if self.stock is None:
             return  # A Qt build without an observable demand renderer stays native.
         self.stock.pageRendered.connect(self._stock_ready)
-        view.destroyed.connect(self._retire_worker)
+        view.destroyed.connect(self._cancel_render)
         self.document.statusChanged.connect(self._document_changed)
         view.documentChanged.connect(self._document_changed)
         view.pageNavigator().currentPageChanged.connect(self._moved)
@@ -104,7 +69,7 @@ class AdjacentPagePreview(QObject):
     def close(self):
         self.view.viewport().removeEventFilter(self)
         self.view.viewport().update()
-        self._retire_worker()
+        self._cancel_render()
         delete(self)  # Disconnect all signals, including queued completions, on live opt-out.
 
     def set_enabled(self, enabled):
@@ -116,23 +81,19 @@ class AdjacentPagePreview(QObject):
         self.planned = False
         self.images.clear()
         self.prepared.clear()
-        self._retire_worker()
+        self._cancel_render()
         self.warm_page = self.page
         self._handoff()
 
     @Slot()
-    def _retire_worker(self):
-        if self.thread is not None:
-            self.thread.quit()
-            self.thread.wait()  # End any PDF read before the panel reuses or frees the document.
-            delete(self.thread)
-            self.thread = None
-            self.worker = None
+    def _cancel_render(self):
+        self.queue.cancel(self.owner)
         self.flight = None
+        self.snapshot = None
 
     def _document_changed(self, *_):
         self._invalidate()
-        self._retire_worker()
+        self._cancel_render()
         self.stock_sizes.clear()
         self.stale.clear()
         self.verify_dpr = False
@@ -265,6 +226,9 @@ class AdjacentPagePreview(QObject):
         if (target in visible or target in self.images or self.stock_sizes.get(target) == size
                 or size.isEmpty()):
             return
+        source = self.loaded_source()
+        if source is None:
+            return
         reserved = 4 * size.width() * size.height()
         if not self._make_room(reserved):
             return
@@ -272,30 +236,22 @@ class AdjacentPagePreview(QObject):
             oldest = next(page for page in self.images if page in self.prepared)
             self.images.pop(oldest)
             self.prepared.remove(oldest)
-        if self.worker is None:
-            self._start_worker()
-        self.flight = (self.epoch, target, size, reserved)
-        self.request.emit(self.epoch, target, size)
+        if self.snapshot is None or self.snapshot.identity != source:
+            self.snapshot = PdfSnapshot(source)
+        self.flight = RenderJob(self.owner, self.snapshot, self.epoch, target, size)
+        self.queue.submit(self.flight)
 
-    def _start_worker(self):
-        self.thread = QThread(self)
-        self.worker = _PageWorker(self.document)
-        self.worker.moveToThread(self.thread)
-        self.thread.finished.connect(self.worker.deleteLater)
-        self.request.connect(self.worker.request)
-        self.worker.ready.connect(self._prepared_ready)
-        self.thread.start()
-
-    @Slot(int, int, QImage)
-    def _prepared_ready(self, epoch, page, image):
-        if self.flight is None or (epoch, page) != self.flight[:2]:
+    @Slot(object, QImage)
+    def _prepared_ready(self, job, image):
+        if self.flight is not job:
             return
-        _, _, expected, reserved = self.flight
         self.flight = None
-        if (epoch == self.epoch and not image.isNull()
-                and image.size() == expected and image.sizeInBytes() <= reserved
+        page = job.page
+        if (job.epoch == self.epoch and not job.cancelled.is_set() and not image.isNull()
+                and image.size() == job.size and image.sizeInBytes() <= 4 * job.size.width() * job.size.height()
                 and page in (self.page, self.page + self.direction)
-                and self.stock_sizes.get(page) != expected):
+                and self.loaded_source() == job.source.identity and job.source.matches()
+                and self.stock_sizes.get(page) != job.size):
             self.images[page] = image
             self.prepared.add(page)
             if page == self.page or page in (self._visible() or {}):
@@ -303,7 +259,7 @@ class AdjacentPagePreview(QObject):
         if self.view.viewport().isVisible():
             self._arm()
         else:
-            self._retire_worker()
+            self._cancel_render()
 
     def _stock_ready(self, page, size, image, _options, _request):
         if (self.view.document() is not self.document or self.document.status() != QPdfDocument.Status.Ready
@@ -320,7 +276,9 @@ class AdjacentPagePreview(QObject):
         self.stale.discard(page)
         self.images.pop(page, None)
         self.prepared.discard(page)
-        reserved = self.flight[-1] if self.flight else 0
+        # A retired view can still have one isolated raster draining in the queue.
+        jobs = (self.flight, self.queue.active)
+        reserved = max((4 * job.size.width() * job.size.height() for job in jobs if job), default=0)
         if (self.enabled and not image.isNull() and image.size() == size
                 and self._make_room(image.sizeInBytes() + reserved)):
             self.images[page] = image  # Implicit share; no GUI-thread conversion.
@@ -334,8 +292,7 @@ class AdjacentPagePreview(QObject):
             self._invalidate()
         elif kind == QEvent.Type.Hide:
             self._invalidate()
-            if self.flight is None:
-                self._retire_worker()
+            self._cancel_render()
         elif kind == QEvent.Type.Show:
             self.warm_page = self.page
         elif (kind == QEvent.Type.Paint and self.view.document() is self.document
@@ -356,30 +313,43 @@ class AdjacentPagePreview(QObject):
                 viewport.update()
                 return True
             return False
-        repair = [page for page in visible if page in self.stale or (
-            self.verify_dpr and self.stock_sizes.get(page) != self._pixels(page))]
-        if repair:
-            for page in repair:
+        unsafe_stock = {page for page in visible if page in self.stale or (
+            self.verify_dpr and self.stock_sizes.get(page) != self._pixels(page))}
+        if self.native_only:
+            if not unsafe_stock:
+                return False
+            for page in unsafe_stock:
                 self.stock.requestPage(page, self._pixels(page))
             with QPainter(viewport) as painter:
                 painter.fillRect(event.rect(), self.view.palette().brush(QPalette.ColorRole.Dark))
             return True
-        if self.native_only or self.prepared.isdisjoint(visible):
+        if not unsafe_stock and self.prepared.isdisjoint(visible):
             return False
-        complete = self.images.keys() >= visible.keys()
-        if not complete:
+        available = {page for page in visible if page in self.images
+                     and self.images[page].size() == self._pixels(page)}
+        missing = visible.keys() - available
+        native_background = bool(missing and not unsafe_stock)
+        if native_background:
             # A pressure-evicted demand image can still be in Qt's cache.
             # Let Qt paint the other pages, then supply our ready part of the seam.
             QPdfView.paintEvent(self.view, event)
+        elif missing:
+            # A validated new-DPR prediction is already drawable. Repair only
+            # missing regions; search/mode handoff repairs Qt's copy when needed.
+            for page in missing:
+                self.stock.requestPage(page, self._pixels(page))
         with QPainter(viewport) as painter:
-            if complete:
+            if not native_background:
                 gaps = QRegion(event.region())
                 for rect in visible.values():
                     gaps -= QRegion(rect)
                 for gap in gaps:
                     painter.fillRect(gap, self.view.palette().brush(QPalette.ColorRole.Dark))
             for page, rect in visible.items():
-                if not complete and page not in self.prepared:
+                if native_background and page not in self.prepared:
+                    continue
+                if page not in available:
+                    painter.fillRect(rect, Qt.GlobalColor.white)
                     continue
                 image = self.images[page]
                 if image.hasAlphaChannel():

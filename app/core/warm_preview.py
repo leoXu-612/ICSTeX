@@ -9,12 +9,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 import threading
 from typing import Callable
 
 from app.core.latex_tools import LaTeXToolchain
-from app.core.paths import preview_build_dir_for
+from app.core.file_observation import FileSignature, file_signature
 from app.core.process_env import latex_subprocess_env
 from app.core.project_dependencies import safe_project_input, static_dependencies
 
@@ -87,14 +87,71 @@ class WarmExecution:
     returncode: int
 
 
+@dataclass(frozen=True)
+class PreviewArtifacts:
+    """Reader files live outside latexmk's mutable output directory."""
+
+    pdf: Path
+    source_signatures: tuple[FileSignature, ...]
+    reader_signatures: tuple[FileSignature, ...]
+
+    @staticmethod
+    def _files(pdf: Path) -> tuple[Path, ...]:
+        return pdf, pdf.with_suffix(".synctex.gz"), pdf.with_suffix(".synctex")
+
+    def intact(self) -> bool:
+        paths = self._files(self.pdf)
+        return (not self.pdf.parent.is_symlink() and not any(path.is_symlink() for path in paths)
+                and tuple(file_signature(path) for path in paths) == self.reader_signatures)
+
+    def discard(self) -> None:
+        # Only remove this publication's identified files. An external
+        # replacement or a new file in the directory belongs to its writer.
+        paths = self._files(self.pdf)
+        try:
+            if not self.intact():
+                return
+            for path, signature in zip(paths, self.reader_signatures):
+                if signature is not None:
+                    path.unlink(missing_ok=True)
+            self.pdf.parent.rmdir()
+        except OSError:
+            pass  # Already cleared, externally changed, or still open by the OS.
+
+    @classmethod
+    def capture(cls, source: Path, previous: PreviewArtifacts | None) -> PreviewArtifacts:
+        sources = cls._files(source)
+        signatures = tuple(file_signature(path) for path in sources)
+        if not signatures[0] or any(path.is_symlink() for path in sources):
+            raise OSError("Invalid interactive preview output")
+        if previous and signatures == previous.source_signatures and previous.intact():
+            return previous
+        directory = Path(mkdtemp(prefix="result-", dir=source.parent.parent))
+        try:
+            pdf = directory / source.name
+            readers = cls._files(pdf)
+            for path, dest, signature in zip(sources, readers, signatures):
+                if signature is not None:
+                    shutil.copyfile(path, dest)
+            if tuple(file_signature(path) for path in sources) != signatures:
+                raise OSError("Interactive preview output changed during publication")
+            return cls(pdf, signatures, tuple(file_signature(path) for path in readers))
+        except BaseException:
+            shutil.rmtree(directory)
+            raise
+
+
 class WarmPreview:
     """One background owner launches, uses and reaps every child of this pair."""
 
     def __init__(
-        self, root: Path, toolchain: LaTeXToolchain, overlay: Path | None,
+        self, root: Path, output: Path, prepare_output: Callable[[], None],
+        toolchain: LaTeXToolchain, overlay: Path | None,
         signal_tree: Callable, finished: Callable[[WarmPreview], None],
     ) -> None:
         self.root = root
+        self.output = output
+        self._prepare_output = prepare_output
         self.toolchain = toolchain
         self.overlay = overlay
         self._signal_tree = signal_tree
@@ -102,6 +159,7 @@ class WarmPreview:
         self._wake = threading.Event()
         self._cancelled = threading.Event()
         self.done = threading.Event()
+        self._finished_or_cancelled = threading.Event()
         self._children_lock = threading.Lock()
         self._children: list[subprocess.Popen] = []
         self._request: tuple[list[str], dict[str, str]] | None = None
@@ -117,16 +175,20 @@ class WarmPreview:
         if not self._cancelled.is_set():
             self._cancelled.set()
             self._wake.set()
+            self._finished_or_cancelled.set()
             threading.Thread(target=self._kill_children, daemon=True).start()
+
+    @property
+    def draining_job(self) -> bool:
+        return self._request is not None and self._cancelled.is_set() and not self.done.is_set()
 
     def run(
         self, command: list[str], environment: dict[str, str], timeout: float | None,
     ) -> WarmExecution | None:
         self._request = (command, environment)
         self._wake.set()
-        if not self.done.wait(timeout):
+        if not self._finished_or_cancelled.wait(timeout):
             self.cancel()
-            self.done.wait()
             raise WarmTimeout
         if self._cancelled.is_set():
             raise WarmCancelled
@@ -187,9 +249,10 @@ class WarmPreview:
         finally:
             self._finished(self)
             self.done.set()
+            self._finished_or_cancelled.set()
 
     def _prepare_and_run(self) -> None:
-        output = preview_build_dir_for(self.root)
+        output = self.output
         # A quoted filename at XeTeX's native ** prompt is data only for
         # literal names. Delegate unusual TeX syntax to the normal argv path.
         name = self.root.as_posix()
@@ -204,7 +267,7 @@ class WarmPreview:
         driver_exe = shutil.which("xdvipdfmx", path=search_path)
         if not (driver_exe and engine_exe and configured and os.path.samefile(engine_exe, configured)):
             return
-        output.mkdir(parents=True, exist_ok=True)
+        self._prepare_output()
         relative = output.relative_to(self.root.parent).as_posix()
         worker_env = environment.copy()
         # latexmk puts its normalized aux dir first for both engine and driver.

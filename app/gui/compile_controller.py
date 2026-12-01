@@ -57,10 +57,13 @@ class CompileController:
         self._pdf_identities = {}
         self._deferred_dependencies = {}
         self._interactive_manager: CompileManager | None = None
+        self._coalesced_previews: set[Path] = set()
 
     def sync_interactive_manager(self) -> None:
         """Keep at most the active, already authorized document warm in this window."""
         window = self.window
+        if not window.auto_compile_action.isChecked():
+            self._coalesced_previews.clear()
         manager = None
         if (window.preferences.interactive_preview and window.preferences.fast_preview
                 and window.auto_compile_action.isChecked() and not window.block_mode_action.isChecked()):
@@ -68,7 +71,7 @@ class CompileController:
             root = window._compile_root_for_tab(tab)
             if (tab is not None and root in window.compile_authorized_roots
                     and not tab.external_conflict and not tab.recovery_pending
-                    and id(tab) not in window.documents.checkpoint_tabs):
+                    and not window.documents.writes_paused(tab)):
                 manager = window.compile_managers.get(root)
         if self._interactive_manager is not manager:
             if self._interactive_manager is not None:
@@ -86,7 +89,8 @@ class CompileController:
         self.sync_interactive_manager()
         if self._interactive_manager is None:
             return False
-        self._interactive_manager.discard_pending_preview()
+        if self._interactive_manager.discard_pending_preview():
+            self._coalesced_previews.add(self._interactive_manager.root_file)
         return True
 
     def final_evidence_for(self, root):
@@ -125,6 +129,7 @@ class CompileController:
         if root is not None:
             root = normalize_path(root)
             if user_initiated:
+                self._coalesced_previews.discard(root)
                 window.compile_authorized_roots.add(root)
             elif root not in window.compile_authorized_roots:
                 window.statusBar().showMessage("首次编译需由你显式触发；当前仅保存修改。", 4000)
@@ -180,11 +185,13 @@ class CompileController:
 
     def _defer_dependencies(self, tab, root, purpose, immediate, warning, user, reason, manager_only=False):
         old = self._deferred_dependencies.get(root)
-        if old is not None and old[0] in self.window.tabs and (
-                (old[2] is BuildPurpose.FINAL and purpose is BuildPurpose.PREVIEW) or (old[5] and not user)):
-            self.window.dependencies.refresh_memberships()
-            return
-        self._deferred_dependencies[root] = (id(tab.editor), self.window.selected_project_scope,
+        if old is not None:
+            live = self.window.compile_managers.get(root) is old[0] if old[7] else old[0] in self.window.tabs
+            if live and ((old[2] is BuildPurpose.FINAL and purpose is BuildPurpose.PREVIEW) or (old[5] and not user)):
+                self.window.dependencies.refresh_memberships()
+                return
+        owner = tab.manager if manager_only else id(tab.editor)
+        self._deferred_dependencies[root] = (owner, self.window.selected_project_scope,
                                              purpose, immediate, warning, user, reason, manager_only)
         self.window.statusBar().showMessage("正在更新项目依赖；完成后继续已请求的编译。", 4000)
         self.window._sync_compile_indicators_to_active_root()
@@ -197,15 +204,18 @@ class CompileController:
         pending, self._deferred_dependencies = self._deferred_dependencies, {}
         if window.block_mode_action.isChecked():
             return
-        for root, (identity, scope, purpose, immediate, warning, user, reason, manager_only) in pending.items():
-            tab = window.tabs.get(identity)
-            if tab is None or scope != window.selected_project_scope or window._compile_root_for_tab(tab) != root:
+        for root, (owner, scope, purpose, immediate, warning, user, reason, manager_only) in pending.items():
+            if scope != window.selected_project_scope:
                 continue
             if manager_only:
-                self.compile_for_root(root, purpose, reason=reason, immediate=immediate, _dependencies_checked=True)
+                if window.compile_managers.get(root) is owner:
+                    self.compile_for_root(root, purpose, reason=reason, immediate=immediate, _dependencies_checked=True)
             else:
+                tab = window.tabs.get(owner)
+                if tab is None or window._compile_root_for_tab(tab) != root:
+                    continue
                 accepted = self.compile_current(immediate=immediate, show_missing_warning=warning, purpose=purpose,
-                                                user_initiated=user, _tab_id=identity, _reason=reason, _dependencies_checked=True)
+                                                user_initiated=user, _tab_id=owner, _reason=reason, _dependencies_checked=True)
                 if not accepted:
                     window.pdf_export.cancel_root(root)
         window._sync_compile_indicators_to_active_root()
@@ -213,14 +223,16 @@ class CompileController:
     def compile_for_root(self, root, purpose, *, reason, immediate=False, _dependencies_checked=False):
         window = self.window
         if not window.auto_compile_action.isChecked() or root not in window.compile_authorized_roots:
+            self._coalesced_previews.discard(root)
             return
-        if (purpose is BuildPurpose.PREVIEW and self._interactive_manager is not None
-                and root == self._interactive_manager.root_file
-                and any(tab.pending_compile_after_save and tab.save_timer and tab.save_timer.isActive()
+        if (purpose is BuildPurpose.PREVIEW and (window.preferences.interactive_preview or root in self._coalesced_previews)
+                and any((window.documents.deciding_close(tab) or
+                         tab.pending_compile_after_save and tab.save_timer and tab.save_timer.isActive())
                         and window._compile_root_for_tab(tab) == root for tab in window.tabs.values())):
-            # The last edit's save timer will submit one request for this root.
-            # An earlier tab or a late membership callback must not cut a burst short.
+            # Retain the earlier saved edit even if the last dirty sibling is discarded.
+            self._coalesced_previews.add(root)
             return
+        self._coalesced_previews.discard(root)
         for tab in self.window.tabs.values():
             if tab.manager is not None and tab.manager.root_file == root:
                 if (purpose is BuildPurpose.FINAL and not _dependencies_checked
@@ -241,12 +253,18 @@ class CompileController:
                     tab.manager.schedule_compile(reason, purpose)
                 return
 
+    def resume_coalesced_previews(self) -> None:
+        for root in tuple(self._coalesced_previews):
+            purpose = BuildPurpose.PREVIEW if self.window.preferences.fast_preview else BuildPurpose.FINAL
+            self.compile_for_root(root, purpose, reason="合并文档修改", immediate=True)
+
     def stop_current(self) -> None:
         window = self.window
         tab = window.current_tab()
         root = window._compile_root_for_tab(tab)
         manager = window.compile_managers.get(root) or (tab.manager if tab else None)
         waiting = self._deferred_dependencies.pop(root, None)
+        self._coalesced_previews.discard(root)
         if self._interactive_manager is not None and self._interactive_manager.root_file == root:
             for item in window.tabs.values():
                 if window._compile_root_for_tab(item) == root:
@@ -277,6 +295,10 @@ class CompileController:
             return False
 
         root = window._compile_root_for_tab(tab)
+        from app.gui.project_checkpoint_dialog import _windows
+        if any(peer is not window and root in peer.compile_managers for peer in _windows(window)):
+            QMessageBox.warning(window, "无法清理", "另一窗口正在使用此工程的编译缓存。请先关闭该窗口中的工程。")
+            return False
         manager = window.compile_managers.get(root) or tab.manager
         if manager is not None:
             if self._interactive_manager is manager:
@@ -701,6 +723,7 @@ class CompileController:
     def retire_manager(self, manager: CompileManager, *, timeout: float = 1.5) -> bool:
         """Revoke GUI ownership before waiting for a manager to stop."""
         window = self.window
+        self._coalesced_previews.discard(manager.root_file)
         if self._interactive_manager is manager:
             self._interactive_manager = None
         self._deferred_dependencies.pop(manager.root_file, None)

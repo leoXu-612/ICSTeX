@@ -270,6 +270,101 @@ class SourceIdleCompositionTests(TestCase):
             window.auto_compile_action.setChecked(False)
             self.assertIsNone(window.compile._interactive_manager)
 
+    def test_close_confirmation_blocks_timer_and_root_flush_then_restores_on_cancel(self):
+        from PySide6.QtTest import QTest
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        window.compile_authorized_roots.add(manager.root_file)
+        window.auto_compile_action.setChecked(True)
+        window.interactive_preview_action.trigger()
+        self.editor.insertPlainText("pending")
+        self.assertTrue(self.tab.save_timer.isActive())
+        outcomes = []
+
+        def decide(tab):
+            QTest.qWait(300)  # Process timers just like the nested QMessageBox event loop.
+            outcomes.append((self.source.read_text(), window.flush_pending_save(tab), tab.save_timer.isActive()))
+            return QMessageBox.StandardButton.Cancel
+
+        with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=decide):
+            self.assertFalse(window.close())
+        self.assertEqual(outcomes, [(self.original, False, False)])
+        self.assertTrue(self.tab.save_timer.isActive())
+        self.assertTrue(self.tab.pending_compile_after_save)
+        with patch.object(manager, "compile_async") as launch:
+            self.assertTrue(wait_until(lambda: launch.call_count == 1))
+        self.assertEqual(self.source.read_text(), self.editor.toPlainText())
+
+    def test_discard_last_dirty_sibling_keeps_saved_root_preview_request(self):
+        from PySide6.QtTest import QTest
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        window.compile_authorized_roots.add(manager.root_file)
+        window.auto_compile_action.setChecked(True)
+        window.interactive_preview_action.trigger()
+        child = self.root / "child.tex"
+        child.write_text("original child", encoding="utf-8")
+        with patch.object(manager, "compile_async") as launch:
+            self.editor.insertPlainText("keep")
+            window.open_file(child)
+            other = window.current_tab()
+            other.manager = manager
+            other.editor.insertPlainText("discard")
+            self.assertTrue(window.flush_pending_save(self.tab))
+            launch.assert_not_called()
+
+            def discard(tab):
+                QTest.qWait(300)
+                self.assertFalse(window.flush_pending_save(tab))
+                return QMessageBox.StandardButton.Discard
+
+            with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=discard):
+                window.close_tab(window.editor_tabs.currentIndex())
+            self.assertEqual(child.read_text(), "original child")
+            self.assertTrue(wait_until(lambda: launch.call_count))
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+
+    def test_window_cancel_resumes_remaining_draft_but_honors_earlier_discard(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "main.tex", root / "child.tex"
+            original = "\\documentclass{article}\n\\input{child}\n"
+            first.write_text(original)
+            second.write_text("Second")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.open_file(first)
+                a = window.current_tab()
+                window.open_file(second)
+                b = window.current_tab()
+                manager = window.create_compile_manager(first)
+                a.manager = b.manager = manager
+                window.compile_authorized_roots.add(manager.root_file)
+                window.auto_compile_action.setChecked(True)
+                window.interactive_preview_action.trigger()
+                window.editor_tabs.setCurrentWidget(a.editor)
+                a.editor.insertPlainText("discard this")
+                window.editor_tabs.setCurrentWidget(b.editor)
+                b.editor.insertPlainText("keep this")
+                decisions = [QMessageBox.StandardButton.Discard, QMessageBox.StandardButton.Cancel]
+                with patch.object(manager, "compile_async") as launch:
+                    with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=decisions):
+                        self.assertFalse(window.close())
+                    self.assertEqual(window.editor_tabs.count(), 2)
+                    self.assertTrue(wait_until(lambda: launch.call_count))
+                    launch.assert_called_once_with(BuildPurpose.PREVIEW)
+                self.assertEqual(second.read_text(), b.editor.toPlainText())
+                self.assertEqual(a.editor.toPlainText(), original)
+                self.assertEqual(first.read_text(), original)
+                self.assertFalse(a.dirty)
+                self.assertFalse(a.save_timer.isActive())
+            finally:
+                for tab in window.tabs.values():
+                    tab.dirty = tab.modified = False
+                window.close()
+
     def test_candidate_and_cancel_do_not_write_compile_or_invalidate_source(self):
         from app.core.text_encoding import write_latex_text_atomic
         self.window.auto_compile_action.setChecked(True)

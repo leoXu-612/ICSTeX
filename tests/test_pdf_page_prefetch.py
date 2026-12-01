@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
+from threading import Event
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -36,11 +39,10 @@ class AdjacentPagePreviewTests(TestCase):
         self.addCleanup(self.timer_patch.stop)
 
     def _request(self):
-        with patch.object(self.preview, "_start_worker"):
+        with patch.object(self.preview.queue, "submit"):
             self.preview._prefetch()
         self.assertIsNotNone(self.preview.flight)
-        epoch, page, size, _ = self.preview.flight
-        return epoch, page, size
+        return self.preview.flight
 
     def _deliver(self, page):
         c = self.preview
@@ -97,16 +99,17 @@ class AdjacentPagePreviewTests(TestCase):
     def test_direction_one_flight_stock_hits_and_byte_reservation(self):
         c = self.preview
         self._deliver(0)
-        epoch, page, size = self._request()
+        job = self._request()
+        page, size = job.page, job.size
         self.assertEqual(page, 1)
         self.assertEqual(size, self.panel._page_size_and_scale(1)[0] * self.view.devicePixelRatioF())
-        with patch.object(c, "_start_worker") as start:
+        with patch.object(c.queue, "submit") as start:
             c._prefetch()
             start.assert_not_called()
         self.panel.jump_to_page(3)
         self.panel.jump_to_page(2)
         self.assertEqual(c.direction, -1)
-        c._prepared_ready(epoch, page, c.document.render(page, size))
+        c._prepared_ready(job, c.document.render(page, size))
         self.assertIn(page, c.prepared)
         c._prefetch()
         self.assertIsNone(c.flight, "Reverse prediction duplicated a warm stock page")
@@ -123,16 +126,30 @@ class AdjacentPagePreviewTests(TestCase):
         self.assertIsNone(c.flight)
         c.planned = False
         c.BYTE_LIMIT = cost
-        _, target_page, _ = self._request()
-        self.assertEqual(target_page, 2)
+        self.assertEqual(self._request().page, 2)
         self._deliver(1)
-        self.assertLessEqual(sum(i.sizeInBytes() for i in c.images.values()) + c.flight[-1], cost)
+        self.assertLessEqual(sum(i.sizeInBytes() for i in c.images.values()) + 4 * c.flight.size.width() * c.flight.size.height(), cost)
 
     def test_real_worker_and_mixed_seam_match_independent_rasters(self):
         c = self.preview
         self._deliver(0)
-        c._start_worker()
-        self._wait_signal(c.worker.ready, lambda: 1 in c.prepared, c._prefetch)
+        c._prefetch()
+        job = c.flight
+        self.assertIsNotNone(job, f"Prediction was not issued at page {c.page}, visible {c._visible()}")
+        self.assertEqual(job.page, 1)
+        # A previous view can still be draining. Run the real worker, then deliver
+        # only its GUI completion; unrelated window resize events cannot race the
+        # test fixture. At most one older job can precede this one.
+        for _ in range(2):
+            if c.flight is not job:
+                break
+            self.assertTrue(c.queue.pool.waitForDone(30_000),
+                            f"Worker did not drain: active={c.queue.active}, pending={c.queue.pending}")
+            self.app.sendPostedEvents(c.queue, QEvent.Type.MetaCall)
+        self.assertIn(1, c.prepared,
+                      f"Missing page {job.page} at {job.size}, epoch {job.epoch}/{c.epoch}, "
+                      f"cancelled={job.cancelled.is_set()}, source matches={job.source.matches()}, "
+                      f"flight={c.flight}, stock sizes={c.stock_sizes}")
         self.assertEqual(c.images[1].format(), QImage.Format.Format_RGB32)
         seam = int(self.panel._page_geometry(1)[1]) - 130
         self.view.verticalScrollBar().setValue(seam)
@@ -144,11 +161,12 @@ class AdjacentPagePreviewTests(TestCase):
 
     def test_old_zoom_dpr_and_late_native_completions(self):
         c = self.preview
-        epoch, page, size = self._request()
+        job = self._request()
+        page, size = job.page, job.size
         old = c.document.render(page, size)
         self.panel.zoom_by(1.25)
-        self.assertGreater(c.epoch, epoch)
-        c._prepared_ready(epoch, page, old)
+        self.assertGreater(c.epoch, job.epoch)
+        c._prepared_ready(job, old)
         self.assertFalse(c.prepared)
         c.stock.pageRendered.emit(page, size, old, QPdfDocumentRenderOptions(), 12)
         self.assertIn(page, c.stale)
@@ -169,6 +187,43 @@ class AdjacentPagePreviewTests(TestCase):
             with patch.object(c.stock, "requestPage", return_value=14) as repair:
                 self._frame()
                 repair.assert_any_call(page, c._size(page) * 2.5)
+
+    def test_opt_out_with_a_stale_native_page_holds_the_handoff_until_repaired(self):
+        c = self.preview
+        old_size = c._pixels(0)
+        old = c.document.render(0, old_size)
+        self.panel.zoom_by(1.5)
+        c.stock.pageRendered.emit(0, old_size, old, QPdfDocumentRenderOptions(), 17)
+        self.panel.set_interactive_preview(False)
+        self.assertFalse(c.enabled)
+        self.assertIsNone(c.flight)
+        self.assertFalse(c.images)
+        with patch.object(c.stock, "requestPage", return_value=18) as repair:
+            self._frame()
+            repair.assert_any_call(0, c._pixels(0))
+        self._deliver(0)
+        self.assertFalse(c.stale)
+        self.assertFalse(c.images)
+        self.assertEqual(self._frame(), self._reference())
+        self.panel.set_interactive_preview(True)
+        self.assertIs(self.panel._interactive_preview, c)
+        self.assertFalse(c.native_only)
+
+    def test_hidden_or_distant_view_does_not_keep_scheduling_background_work(self):
+        c = self.preview
+        self._deliver(0)
+        with patch.object(c, "_visible", return_value=None) as geometry, patch.object(c.queue, "submit") as start:
+            c._prefetch()
+            for _ in range(5):
+                c._arm()
+                c._prefetch()
+            geometry.assert_called_once()
+            start.assert_not_called()
+            self.assertFalse(c.timer.isActive())
+        self.panel.hide()
+        self.assertIsNone(c.flight)
+        c._prefetch()
+        self.assertIsNone(c.flight)
 
     def test_search_highlights_hidden_query_model_replacement_and_modes(self):
         c = self.preview
@@ -238,22 +293,107 @@ class AdjacentPagePreviewTests(TestCase):
         QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
         self.assertEqual(positions, [expected])
 
-    def test_clear_and_parent_destruction_with_outstanding_render(self):
+    def test_new_dpr_prepared_page_paints_while_only_missing_seam_is_requested(self):
         c = self.preview
-        c._prefetch()
-        self.assertIsNotNone(c.flight)
-        worker = c.worker
-        self.panel.clear_pdf()
-        self.assertFalse(isValid(worker))
-        self.assertIsNone(c.flight)
-        self.assertFalse(c.images)
-        self.panel.load_pdf(self.path)
-        c = self.panel._interactive_preview
-        c._prefetch()
-        self.assertIsNotNone(c.flight)
-        events = []
-        c.thread.finished.connect(lambda: events.append("worker"), Qt.ConnectionType.DirectConnection)
-        c.document.destroyed.connect(lambda: events.append("document"))
-        self.panel.close()
-        delete(self.panel)
-        self.assertEqual(events, ["worker", "document"])
+        self.app.sendEvent(self.view.viewport(), QEvent(QEvent.Type.DevicePixelRatioChange))
+        job = self._request()
+        self.assertEqual(job.page, 1)
+        c._prepared_ready(job, c.document.render(job.page, job.size))
+        self.panel.jump_to_page(2)
+        with patch.object(c.stock, "requestPage") as repair:
+            self.assertEqual(self._frame(), self._reference())
+            repair.assert_not_called()
+        self.view.verticalScrollBar().setValue(int(self.panel._page_geometry(1)[1]) - 100)
+        c.images.pop(0, None)
+        c.stock_sizes.pop(0, None)
+        visible = c._visible()
+        self.assertEqual(set(visible), {0, 1})
+        with patch.object(c.stock, "requestPage") as repair:
+            actual = self._frame()
+            self.assertEqual({call.args[0] for call in repair.call_args_list}, {0})
+        region = visible[1].intersected(self.view.viewport().rect())
+        dpr = self.view.viewport().devicePixelRatioF()
+        physical = QRect(region.topLeft() * dpr, region.size() * dpr)
+        self.assertEqual(actual.copy(physical), self._reference().copy(physical))
+
+    def test_snapshot_is_pinned_and_checks_digest_and_same_path_replacement(self):
+        from app.gui.pdf_prefetch_worker import PdfSnapshot
+        path, signature, _ = self.panel._preview_source
+        original = path.read_bytes()
+        snapshot = PdfSnapshot((path, signature, hashlib.sha256(original).hexdigest()))
+        self.assertIsNone(PdfSnapshot((path, signature, "0" * 64)).device(Event()))
+        device = snapshot.device(Event())
+        self.assertIsNotNone(device)
+        self.addCleanup(device.close)
+        replacement = path.with_suffix(".new")
+        replacement.write_bytes(original[::-1])
+        os.utime(replacement, ns=(signature[3], signature[3]))
+        replacement.replace(path)
+        self.assertFalse(snapshot.matches())
+        self.assertIsNone(snapshot.device(Event()))
+        self.assertEqual(bytes(device.readAll()), original)
+
+    def test_opt_out_reload_and_destruction_do_not_join_an_active_render(self):
+        from app.gui import pdf_prefetch_worker
+        c, panel = self.preview, self.panel
+        queue = c.queue
+        entered, release, drained = Event(), Event(), Event()
+        observations = []
+        original_render = pdf_prefetch_worker._render_document
+        original_bytes = self.path.read_bytes()
+
+        def gated_render(document, job):
+            image = original_render(document, job)
+            if not entered.is_set():
+                observations.append(document is not c.document)
+                entered.set()
+                if release.wait(5):
+                    # The main view and its document have already been destroyed.
+                    observations.append("Synthetic" in document.getAllText(0).text())
+                drained.set()
+            return image
+
+        with patch.object(pdf_prefetch_worker, "_render_document", side_effect=gated_render):
+            try:
+                c._prefetch()
+                old = c.flight
+                self.assertTrue(entered.wait(5), "The worker never opened and rendered its snapshot")
+                self.assertIs(queue.active, old)
+                panel.set_interactive_preview(False)
+                self.assertTrue(old.cancelled.is_set())
+                self.assertFalse(drained.is_set(), "GUI opt-out waited for the worker")
+                panel.set_interactive_preview(True)
+                interim = panel._interactive_preview
+                interim._prefetch()
+                superseded = interim.flight
+                self.assertIs(queue.pending, superseded)
+                second = self.path.with_suffix(".new")
+                _write_zoom_pdf(second, mixed=True, color=Qt.GlobalColor.blue)
+                second.replace(self.path)
+                panel.load_pdf(self.path)
+                self.assertTrue(superseded.cancelled.is_set())
+                newest = panel._interactive_preview
+                newest._prefetch()
+                self.assertIs(queue.active, old)
+                self.assertIs(queue.pending, newest.flight)
+                self.assertFalse(newest.prepared)
+                self.assertFalse(old.source.matches())
+                old.source.file.seek(0)
+                self.assertEqual(old.source.file.read(), original_bytes)
+                panel.clear_pdf()
+                self.assertIsNone(queue.pending)
+                panel.close()
+                delete(panel)
+                pulses = []
+
+                def heartbeat():
+                    pulses.append(not drained.is_set())
+                    release.set()
+
+                self._wait_signal(queue.delivered, lambda: queue.active is None,
+                                  lambda: QTimer.singleShot(0, heartbeat))
+                self.assertEqual(pulses, [True])
+                self.assertEqual(observations, [True, True])
+                self.assertTrue(drained.is_set())
+            finally:
+                release.set()

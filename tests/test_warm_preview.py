@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from app.core.compiler import BuildPurpose, CompileManager, CompileOutcome, PreviewPreparation
 from app.core.latex_tools import LaTeXEngine, detect_toolchain
 from app.core.runtime_paths import which_tool
+from app.core.warm_preview import PreviewArtifacts, WarmPreview
 
 TOOLS = detect_toolchain()
 REAL_XE = bool(TOOLS.xelatex and TOOLS.latexmk and which_tool("xdvipdfmx"))
@@ -30,7 +32,8 @@ class PendingPreviewTests(TestCase):
             manager.schedule_compile(purpose="preview")
             generation = manager._cancel_generation
             timer = manager._timer_generation
-            manager.discard_pending_preview()
+            self.assertTrue(manager.discard_pending_preview())
+            self.assertFalse(manager.discard_pending_preview())
             self.assertFalse(manager.is_scheduled)
             self.assertEqual(manager._cancel_generation, generation)
             self.assertGreater(manager._timer_generation, timer)
@@ -38,7 +41,7 @@ class PendingPreviewTests(TestCase):
             self.assertTrue(manager.wait_until_idle(0))
             manager.schedule_compile(purpose="final")
             final = manager._scheduled_request
-            manager.discard_pending_preview()
+            self.assertFalse(manager.discard_pending_preview())
             self.assertIs(manager._scheduled_request, final)
             manager.cancel_pending()
 
@@ -54,15 +57,16 @@ class PendingPreviewTests(TestCase):
                 self.assertTrue(entered.wait(2))
                 generation = manager._cancel_generation
                 key = manager.active_job_key
+                self.assertFalse(manager.discard_pending_preview())
                 manager.compile_async("preview")
-                manager.discard_pending_preview()
+                self.assertTrue(manager.discard_pending_preview())
                 self.assertFalse(manager.is_scheduled)
                 self.assertIs(manager.active_job_key, key)
                 self.assertFalse(manager.wait_until_idle(0))
                 manager.schedule_compile(purpose="final")
                 manager.schedule_compile(purpose="preview")
                 final = manager._pending_request
-                manager.discard_pending_preview()
+                self.assertFalse(manager.discard_pending_preview())
                 self.assertIs(manager._pending_request, final)
                 self.assertEqual(final.key.purpose, BuildPurpose.FINAL)
                 self.assertEqual(manager._cancel_generation, generation)
@@ -121,7 +125,8 @@ class WarmPreviewTests(TestCase):
         self.assertTrue(self.manager.wait_until_idle(0))
         self.assertTrue(all(p.returncode is not None for p in second))
         output = self.manager.preview_output_dir
-        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(list(self.manager._interactive_output.iterdir()), [])
+        self.assertEqual(list(output.iterdir()), [self.manager._interactive_output])
         shutil.rmtree(output)
         self.manager.prewarm_preview()
         self.assertFalse(output.exists())
@@ -152,7 +157,7 @@ class WarmPreviewTests(TestCase):
             self.assertTrue(self.manager.wait_until_idle(5))
         self.assertEqual(len(processes), 2)
         self.assertTrue(all(p.returncode is not None for p in processes))
-        self.assertEqual(list(self.manager.preview_output_dir.iterdir()), [])
+        self.assertFalse(self.manager._interactive_output.exists())
 
     def test_final_callback_can_enable_first_standby(self):
         self.manager.on_finished = lambda _result: self.manager.set_interactive_preview(True)
@@ -184,12 +189,14 @@ class WarmPreviewTests(TestCase):
         pdf_bytes = before.pdf_file.read_bytes()
         pair = self.pair()
         self.root.write_text(self.root.read_text().replace("Test", "Changed"))
+        accepted = self.pair_digest(before.pdf_file)
         real_replace = os.replace
         requests = []
 
         def reject_publication(source, target):
-            if Path(target) == before.pdf_file:
+            if Path(target) == before.output_dir / before.pdf_file.name:
                 requests.append(source)
+                real_replace(source, target)
                 raise OSError("injected PDF publication error")
             return real_replace(source, target)
 
@@ -199,6 +206,8 @@ class WarmPreviewTests(TestCase):
         self.assertIn("injected PDF publication error", failed.stderr)
         self.assertEqual(len(requests), 1)
         self.assertEqual(failed.pdf_file.read_bytes(), pdf_bytes)
+        self.assertEqual(failed.pdf_file, before.pdf_file)
+        self.assertEqual(self.pair_digest(failed.pdf_file), accepted)
         self.assertFalse(self.manager._warm_workers)
         self.assertTrue(all(p.returncode is not None for p in pair))
 
@@ -300,7 +309,12 @@ class WarmPreviewTests(TestCase):
         self.assert_used(second, pair)
         assert_color(second, "green")
         preparation = PreviewPreparation()
+        self.manager.set_interactive_preview(False)
         assert_color(self.compile(), "red")
+        self.manager.set_interactive_preview(True)
+        restored = self.compile()
+        self.assertIn("-g", restored.command)
+        assert_color(restored, "red")
         assert_color(self.compile("final"), "red")
 
     def test_failure_keeps_previous_pdf_and_has_no_standby_or_duplicate_job(self):
@@ -334,7 +348,7 @@ class WarmPreviewTests(TestCase):
             with self.subTest(action=action):
                 self.manager.set_interactive_preview(True)
                 pair = self.pair()
-                started = self.manager.preview_output_dir / "started.tmp"
+                started = self.manager._interactive_output / "started.tmp"
                 started.unlink(missing_ok=True)
                 (self.project / "release.tmp").unlink(missing_ok=True)
                 self.root.write_text(self.root.read_text() + "\n%" + action)
@@ -362,6 +376,239 @@ class WarmPreviewTests(TestCase):
                 self.assertEqual(results[0].outcome, expected[action], results[0].stderr)
                 if action == "off":
                     self.assert_used(results[0], pair)
+                self.assertTrue(self.manager.wait_until_idle(3))
                 self.assertTrue(all(p.returncode is not None for p in pair))
-                self.assertTrue(self.manager.wait_until_idle(0))
                 self.assertFalse(self.manager._warm_workers)
+
+    @staticmethod
+    def pair_digest(pdf):
+        return tuple(hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in (pdf, pdf.with_suffix(".synctex.gz")))
+
+    def test_late_stop_after_driver_output_preserves_legacy_and_accepted_reader(self):
+        legacy = self.compile()
+        legacy_digest = self.pair_digest(legacy.pdf_file)
+        self.manager.set_interactive_preview(True)
+        self.root.write_text(self.root.read_text().replace("Test", "Accepted"))
+        accepted = self.compile()
+        digest = self.pair_digest(accepted.pdf_file)
+        self.assertNotEqual(legacy.pdf_file, accepted.pdf_file)
+        self.assertEqual(self.pair_digest(legacy.pdf_file), legacy_digest)
+        self.root.write_text(self.root.read_text().replace("Accepted", "\n\\newpage\nNew second page"))
+        self.pair()
+        wrote, resume = threading.Event(), threading.Event()
+        real_replace = os.replace
+        scratch = accepted.output_dir / accepted.pdf_file.name
+
+        def pause_after_output(source, target):
+            real_replace(source, target)
+            if target == scratch:
+                wrote.set()
+                resume.wait(10)
+
+        result = []
+        with patch("app.core.warm_preview.os.replace", side_effect=pause_after_output):
+            build = threading.Thread(target=lambda: result.append(self.manager.compile_now("preview")))
+            build.start()
+            try:
+                self.assertTrue(wrote.wait(8))
+                self.assertNotEqual(self.pair_digest(scratch), digest)
+                self.assertEqual(self.pair_digest(accepted.pdf_file), digest)
+                self.assertFalse(self.manager.stop_current(.05))
+                build.join(1)
+                self.assertFalse(build.is_alive())
+                self.assertEqual(result[0].outcome, CompileOutcome.STOPPED)
+                self.assertEqual(result[0].pdf_file, accepted.pdf_file)
+                self.assertEqual(self.pair_digest(result[0].pdf_file), digest)
+            finally:
+                resume.set()
+                build.join(5)
+                self.assertTrue(self.manager.wait_until_idle(5))
+        self.assertEqual(self.pair_digest(accepted.pdf_file), digest)
+        self.assertEqual(self.pair_digest(legacy.pdf_file), legacy_digest)
+        if TOOLS.synctex:
+            sync = subprocess.check_output([TOOLS.synctex, "view", "-i", f"1:0:{self.root}",
+                                            "-o", str(accepted.pdf_file)], text=True, timeout=5)
+            self.assertIn("Page:1", sync)
+
+    def test_stalled_launch_times_out_and_final_can_overtake_deferred_preview(self):
+        entered, release = threading.Event(), threading.Event()
+        first_started, final_done, next_preview = threading.Event(), threading.Event(), threading.Event()
+        started, finished = [], []
+        def on_started(*_args):
+            started.append(self.manager.active_purpose)
+            first_started.set()
+        self.manager.on_started = on_started
+        def observe(result):
+            finished.append(result)
+            if result.purpose is BuildPurpose.FINAL:
+                final_done.set()
+            if result.purpose is BuildPurpose.PREVIEW and result.ok:
+                next_preview.set()
+        self.manager.on_finished = observe
+        real_popen = subprocess.Popen
+        def stalled(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            if Path(args[0][0]).name == "xdvipdfmx" and not entered.is_set():
+                entered.set()
+                release.wait(12)
+            return proc
+
+        with patch("app.core.warm_preview.subprocess.Popen", side_effect=stalled):
+            self.manager.set_interactive_preview(True)
+            self.assertTrue(entered.wait(5))
+            build = threading.Thread(target=lambda: self.manager.compile_now("preview", timeout_seconds=.4))
+            start = time.monotonic()
+            build.start()
+            try:
+                self.assertTrue(first_started.wait(1))
+                self.manager.compile_async("final")
+                build.join(1.5)
+                self.assertFalse(build.is_alive(), "timeout waited for blocked Popen")
+                self.assertLess(time.monotonic() - start, 1.5)
+                self.assertEqual(finished[0].outcome, CompileOutcome.TIMEOUT)
+                self.assertFalse(self.manager.wait_until_idle(0))
+                self.assertTrue(self.manager._warm_workers)
+                self.assertTrue(final_done.wait(6), "separate FINAL was held behind draining PREVIEW")
+                self.assertTrue(finished[-1].ok)
+                self.assertFalse(self.manager.wait_until_idle(0))
+                self.assertEqual(started, [BuildPurpose.PREVIEW, BuildPurpose.FINAL])
+                # A FINAL explicitly configured to target the draining directory
+                # must wait just like a colliding PREVIEW.
+                self.manager.compile_async("preview")
+                self.assertTrue(self.manager.is_scheduled)
+                normal_output = self.manager.output_dir
+                self.manager.output_dir = self.manager._interactive_output
+                self.manager.compile_async("final")
+                self.assertFalse(self.manager.discard_pending_preview())
+                self.assertTrue(self.manager.is_scheduled)
+                self.manager.cancel_pending()
+                self.manager.output_dir = normal_output
+                self.manager.compile_async("preview")
+                self.assertTrue(self.manager.is_scheduled)
+                self.assertFalse(next_preview.is_set())
+            finally:
+                release.set()
+                build.join(5)
+            self.assertTrue(next_preview.wait(8))
+            self.assertEqual(started, [BuildPurpose.PREVIEW, BuildPurpose.FINAL, BuildPurpose.PREVIEW])
+
+    def test_timeout_in_cleanup_after_success_cannot_publish(self):
+        self.manager.set_interactive_preview(True)
+        first = self.compile()
+        original = self.pair_digest(first.pdf_file)
+        self.manager.set_interactive_preview(False)
+        self.assertTrue(self.manager.wait_until_idle(5))
+        reached, release = threading.Event(), threading.Event()
+        reap = WarmPreview._reap
+        def stalled_cleanup(worker, output):
+            reap(worker, output)
+            reached.set()
+            release.wait(10)
+
+        self.root.write_text(self.root.read_text().replace("Test", "Unpublished"))
+        results = []
+        with patch.object(WarmPreview, "_reap", stalled_cleanup):
+            self.manager.set_interactive_preview(True)
+            self.pair()
+            thread = threading.Thread(target=lambda: results.append(
+                self.manager.compile_now("preview", timeout_seconds=1.5)))
+            thread.start()
+            try:
+                self.assertTrue(reached.wait(4))
+                thread.join(2.2)
+                self.assertFalse(thread.is_alive(), "timeout waited for late cleanup")
+                self.assertEqual(results[0].outcome, CompileOutcome.TIMEOUT)
+                self.assertFalse(self.manager.wait_until_idle(0))
+                self.assertEqual(self.pair_digest(first.pdf_file), original)
+            finally:
+                release.set()
+                thread.join(5)
+                self.assertTrue(self.manager.wait_until_idle(5))
+        self.assertEqual(self.pair_digest(first.pdf_file), original)
+        self.assertEqual(list(self.manager.preview_output_dir.glob("result-*")), [first.pdf_file.parent])
+
+    def test_reader_retention_across_gui_lag_retire_and_another_manager(self):
+        self.manager.set_interactive_preview(True)
+        displayed = self.compile()
+        first_pin = self.manager.retain_preview_pdf(displayed.pdf_file)
+        second_pin = self.manager.retain_preview_pdf(displayed.pdf_file)
+        self.assertIsNotNone(first_pin)
+        self.assertIsNotNone(second_pin)
+        digest = self.pair_digest(displayed.pdf_file)
+        other = CompileManager(self.root, engine="xelatex", toolchain=TOOLS)
+        self.addCleanup(other.retire)
+        other.set_interactive_preview(True)
+        foreign = other.compile_now("preview")
+        self.assertTrue(foreign.ok)
+        foreign_digest = self.pair_digest(foreign.pdf_file)
+        self.assertNotEqual(foreign.output_dir, displayed.output_dir)
+        self.assertIsNone(other.retain_preview_pdf(displayed.pdf_file))
+        prior = None
+        for marker in ("Second", "Third", "Fourth"):
+            self.root.write_text(r"\documentclass{article}\begin{document}"+marker+r"\end{document}")
+            latest = self.compile()
+            self.assertEqual(self.pair_digest(displayed.pdf_file), digest)
+            if prior:
+                self.assertFalse(prior.pdf_file.parent.exists())
+                self.assertIsNone(self.manager.retain_preview_pdf(prior.pdf_file))
+            prior = latest
+        self.assertEqual(self.compile().pdf_file, latest.pdf_file)  # no-op reuses pair
+        self.assertEqual(len(list(self.manager.preview_output_dir.glob("result-*"))), 3)
+        first_pin()
+        first_pin()
+        self.assertTrue(self.manager.retire(3))
+        self.assertFalse(latest.pdf_file.parent.exists())
+        self.assertFalse(displayed.output_dir.exists())
+        self.assertEqual(self.pair_digest(displayed.pdf_file), digest)
+        self.assertIsNone(self.manager.retain_preview_pdf(displayed.pdf_file))
+        second_pin()
+        self.assertFalse(displayed.pdf_file.parent.exists())
+        self.assertEqual(self.pair_digest(foreign.pdf_file), foreign_digest)
+
+    def test_cancel_at_acceptance_never_restores_over_external_reader_edits(self):
+        self.manager.set_interactive_preview(True)
+        previous = self.compile()
+        self.root.write_text(self.root.read_text().replace("Test", "Changed"))
+        prepared, release = threading.Event(), threading.Event()
+        capture = PreviewArtifacts.capture
+        def paused(*args):
+            candidate = capture(*args)
+            prepared.set()
+            release.wait(10)
+            return candidate
+        results = []
+        with patch.object(PreviewArtifacts, "capture", side_effect=paused):
+            thread = threading.Thread(target=lambda: results.append(self.manager.compile_now("preview")))
+            thread.start()
+            try:
+                self.assertTrue(prepared.wait(6))
+                with previous.pdf_file.open("ab") as stream:
+                    stream.write(b"\n% outside writer\n")
+                external = self.pair_digest(previous.pdf_file)
+                self.assertFalse(self.manager.stop_current(0))
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(results[0].outcome, CompileOutcome.STOPPED)
+        self.assertEqual(self.pair_digest(previous.pdf_file), external)
+        self.assertEqual(list(self.manager.preview_output_dir.glob("result-*")), [previous.pdf_file.parent])
+        self.assertTrue(self.manager.retire(3))
+        self.assertEqual(self.pair_digest(previous.pdf_file), external)
+
+    def test_clean_cache_rejects_old_reader_and_allows_a_new_workspace(self):
+        self.manager.set_interactive_preview(True)
+        old = self.compile()
+        release = self.manager.retain_preview_pdf(old.pdf_file)
+        self.assertIsNotNone(release)
+        self.manager.set_interactive_preview(False)
+        self.manager.stop_current(3)
+        self.assertTrue(self.manager.wait_until_idle(0))
+        release()
+        shutil.rmtree(self.manager.preview_output_dir)
+        self.assertIsNone(self.manager.retain_preview_pdf(old.pdf_file))
+        self.manager.set_interactive_preview(True)
+        new = self.compile()
+        self.assertNotEqual(new.pdf_file, old.pdf_file)
+        self.assertTrue(new.pdf_file.with_suffix(".synctex.gz").exists())
+        self.assertEqual(list(self.manager.preview_output_dir.glob("result-*")), [new.pdf_file.parent])

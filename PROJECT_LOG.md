@@ -7633,3 +7633,11 @@ runs. The application release tag remains81b1672; no published archive was chang
   file-open on a Public demo succeeded. No general filesystem fix claimed.
 - Final receipts/logs: ~/.codex/visualizations/2026/11/06/icstex-offline-local-install/menu-fix/.
   Existing Qt/temp-path diagnostics retained; no Windows/notarization or full PDF claim.
+
+## 2026-12-02 · 可选交互式快速预览的源码交付与配对验证
+
+在共同基线 `5141b06` 的独立分支集成按 root 合并的预览请求、受 latexmk 调度的 XeLaTeX 与
+xdvipdfmx 待命进程，以及有界的相邻页预取。代码提交 `183174e`、`1bc97aa`。后者通过
+compileall 与 2090 项全量测试。在 Antigravity 工作树快照的独立试合并中，116 项相关测试及
+真实 Cocoa 翻页核对通过。两份实际工程的 96 个会话完成，144 组构建一致；稳定十倍目标未达到。
+详见 [实测记录](docs/interactive-preview-validation-2026-12-02.md)。

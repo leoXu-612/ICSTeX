@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from app.core.compiler import BuildPurpose
@@ -30,6 +30,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 
 logger = logging.getLogger(__name__)
+
+# Restart on every edit. This also merges normal 130–180 ms inter-key gaps.
+INTERACTIVE_PREVIEW_IDLE_MS = 200
 
 
 class DocumentLifecycle:
@@ -79,7 +82,13 @@ class DocumentLifecycle:
             tab.save_timer = QTimer(tab.editor)
             tab.save_timer.setSingleShot(True)
             tab.save_timer.timeout.connect(lambda tab=tab: window.flush_pending_save(tab))
-        tab.save_timer.start(window.save_debounce_ms)
+        interactive = compile_after_save and window.compile.prepare_interactive_edit(tab)
+        if interactive:
+            tab.save_timer.setTimerType(Qt.TimerType.PreciseTimer)
+            tab.save_timer.start(min(INTERACTIVE_PREVIEW_IDLE_MS, window.save_debounce_ms))
+        else:
+            tab.save_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            tab.save_timer.start(window.save_debounce_ms)
         if compile_after_save:
             window.statusBar().showMessage("等待输入暂停后自动编译...", 1500)
         else:

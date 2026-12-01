@@ -176,6 +176,42 @@ class PdfPanelToolbarTests(TestCase):
         self.assertLess(events.index("renderer"), events.index("document"))
         self.assertLess(events.index("search"), events.index("document"))
 
+    def test_interactive_preview_live_toggle_and_view_replacement(self):
+        from shiboken6 import delete, isValid
+        from app.core.pdf_identity import capture_pdf_identity
+        panel = PdfPanel()
+        self.addCleanup(delete, panel)
+        with TemporaryDirectory() as directory:
+            scope = Path(directory).resolve()
+            pdf = scope / "main.pdf"
+            _write_zoom_pdf(pdf)
+            identity = capture_pdf_identity(pdf, scope)
+            panel.load_pdf(pdf, content_identity=identity)
+            self.assertIsNone(panel._interactive_preview)
+            view, document, model = panel._view, panel._document, panel._search_model
+            before = panel._capture_state()
+            panel.set_interactive_preview(True)
+            policy = panel._interactive_preview
+            panel.set_interactive_preview(True)
+            panel.load_pdf(pdf, content_identity=identity)
+            self.assertTrue(panel.last_load_reused)
+            self.assertIs(panel._interactive_preview, policy)
+            self.assertIs(panel._view, view)
+            self.assertEqual(panel._capture_state(), before)
+            second = scope / "changed.pdf"
+            _write_zoom_pdf(second, color=Qt.GlobalColor.blue)
+            panel.load_pdf(second, logical_key=pdf)
+            self.assertFalse(isValid(policy))
+            self.assertIsNot(panel._view, view)
+            self.assertIs(panel._interactive_preview.view, panel._view)
+            self.assertIs(panel._view.document(), document)
+            self.assertIs(panel._view.searchModel(), model)
+            new_view = panel._view
+            panel.set_interactive_preview(False)
+            panel.set_interactive_preview(False)
+            self.assertIsNone(panel._interactive_preview)
+            self.assertIs(panel._view, new_view)
+
     def test_late_old_render_cannot_replace_new_document_pixels(self):
         from PySide6.QtCore import QSize
         from PySide6.QtPdf import QPdfPageRenderer, QPdfDocumentRenderOptions

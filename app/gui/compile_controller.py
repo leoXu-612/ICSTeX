@@ -13,7 +13,7 @@ import shutil
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QSignalBlocker
+from PySide6.QtCore import Qt, QSignalBlocker, QTimer
 from PySide6.QtWidgets import QMessageBox, QTableWidgetItem
 
 from app.core.compile_feedback import headline_for, presentation_for
@@ -56,6 +56,38 @@ class CompileController:
         self._final_evidence = {}
         self._pdf_identities = {}
         self._deferred_dependencies = {}
+        self._interactive_manager: CompileManager | None = None
+
+    def sync_interactive_manager(self) -> None:
+        """Keep at most the active, already authorized document warm in this window."""
+        window = self.window
+        manager = None
+        if (window.preferences.interactive_preview and window.preferences.fast_preview
+                and window.auto_compile_action.isChecked() and not window.block_mode_action.isChecked()):
+            tab = window.current_tab()
+            root = window._compile_root_for_tab(tab)
+            if (tab is not None and root in window.compile_authorized_roots
+                    and not tab.external_conflict and not tab.recovery_pending
+                    and id(tab) not in window.documents.checkpoint_tabs):
+                manager = window.compile_managers.get(root)
+        if self._interactive_manager is not manager:
+            if self._interactive_manager is not None:
+                self._interactive_manager.set_interactive_preview(False)
+            self._interactive_manager = manager
+            if manager is not None:
+                manager.set_interactive_preview(True)
+        if manager is not None:
+            manager.prewarm_preview()
+
+    def prepare_interactive_edit(self, tab) -> bool:
+        window = self.window
+        if not window.preferences.interactive_preview or tab is not window.current_tab():
+            return False
+        self.sync_interactive_manager()
+        if self._interactive_manager is None:
+            return False
+        self._interactive_manager.discard_pending_preview()
+        return True
 
     def final_evidence_for(self, root):
         return self._final_evidence.get(root)
@@ -182,6 +214,13 @@ class CompileController:
         window = self.window
         if not window.auto_compile_action.isChecked() or root not in window.compile_authorized_roots:
             return
+        if (purpose is BuildPurpose.PREVIEW and self._interactive_manager is not None
+                and root == self._interactive_manager.root_file
+                and any(tab.pending_compile_after_save and tab.save_timer and tab.save_timer.isActive()
+                        and window._compile_root_for_tab(tab) == root for tab in window.tabs.values())):
+            # The last edit's save timer will submit one request for this root.
+            # An earlier tab or a late membership callback must not cut a burst short.
+            return
         for tab in self.window.tabs.values():
             if tab.manager is not None and tab.manager.root_file == root:
                 if (purpose is BuildPurpose.FINAL and not _dependencies_checked
@@ -206,16 +245,23 @@ class CompileController:
         window = self.window
         tab = window.current_tab()
         root = window._compile_root_for_tab(tab)
+        manager = window.compile_managers.get(root) or (tab.manager if tab else None)
         waiting = self._deferred_dependencies.pop(root, None)
-        if waiting is not None and (not tab or not tab.manager or not tab.manager.is_busy):
+        if self._interactive_manager is not None and self._interactive_manager.root_file == root:
+            for item in window.tabs.values():
+                if window._compile_root_for_tab(item) == root:
+                    item.pending_compile_after_save = False
+            self._interactive_manager.set_interactive_preview(False)
+            self._interactive_manager = None
+        if waiting is not None and (manager is None or not manager.is_busy):
             window._sync_compile_indicators_to_active_root()
             window.statusBar().showMessage("已取消等待依赖更新的编译。", 3000)
             return
-        if not tab or not tab.manager:
+        if manager is None:
             window.statusBar().showMessage("当前没有正在运行的编译。", 3000)
             return
-        was_busy = tab.manager.is_busy
-        if tab.manager.stop_current():
+        was_busy = manager.is_busy
+        if manager.stop_current():
             window.append_log("已请求停止当前编译。")
             window.statusBar().showMessage("当前编译已停止。", 3000)
         elif was_busy:
@@ -230,26 +276,32 @@ class CompileController:
             window.statusBar().showMessage("请先打开或保存一个 .tex 文件。", 4000)
             return False
 
-        if tab.manager is not None:
-            tab.manager.cancel_pending()
-            if tab.manager.is_busy and not tab.manager.stop_current():
+        root = window._compile_root_for_tab(tab)
+        manager = window.compile_managers.get(root) or tab.manager
+        if manager is not None:
+            if self._interactive_manager is manager:
+                manager.set_interactive_preview(False)
+                self._interactive_manager = None
+            manager.cancel_pending()
+            if manager.is_busy and not manager.stop_current():
                 QMessageBox.warning(
                     window,
                     "无法清理",
                     "编译准备阶段尚未停止；为避免缓存被并发重建，本次未删除任何文件。",
                 )
                 return False
-            if not tab.manager.wait_until_idle(0):
+            # A disabled standby can still be reaping children and removing its
+            # temporary directory under this preview cache.
+            if not manager.wait_until_idle():
                 QMessageBox.warning(
                     window,
                     "无法清理",
                     "编译 worker 仍在运行；本次未删除任何文件。",
                 )
                 return False
-            self.invalidate_manager_builds(tab.manager, transition_state=False)
+            self.invalidate_manager_builds(manager, transition_state=False)
 
-        output_dir = tab.manager.output_dir if tab.manager else build_dir_for(tab.path)
-        root = window._compile_root_for_tab(tab)
+        output_dir = manager.output_dir if manager else build_dir_for(root or tab.path)
         preview_dir = preview_root_dir_for(root) if root is not None else None
         selected_scope = window.selected_project_scope
         if selected_scope is not None:
@@ -459,7 +511,12 @@ class CompileController:
         if is_current:
             window.statusBar().showMessage(headline, 4000 if result.ok else 6000)
             self.show_errors(result)
-            window.run_project_check(result.errors if not result.ok else [], switch_to_panel=False)
+            if (result.ok and result.purpose is BuildPurpose.PREVIEW
+                    and self._interactive_manager is manager and job_key is not None):
+                revision, build_id = job_key.source_revision, result.build_id
+                QTimer.singleShot(75, window, lambda: self._check_displayed_preview(root, revision, build_id))
+            else:
+                window.run_project_check(result.errors if not result.ok else [], switch_to_panel=False)
             if not result.ok:
                 from app.gui.main_window_layout import show_console
                 show_console(window, window.diagnostic_panel, error_notice=True)
@@ -471,7 +528,20 @@ class CompileController:
                 window.update_word_count()
         if result.purpose is BuildPurpose.FINAL and hasattr(window, "pdf_export"):
             window.pdf_export.handle_compile_result(result, record)
+        if is_current and result.ok and window.preferences.interactive_preview:
+            self.sync_interactive_manager()
         window._update_pdf_action_state()
+
+    def _check_displayed_preview(self, root: Path, revision: int, build_id: int) -> None:
+        window = self.window
+        displayed = window.displayed_pdfs.get(root)
+        record = window.pdf_state.record_for(root)
+        # A newer failure can deliberately leave these old PDF pixels on screen.
+        if (displayed is not None and displayed.build_id == build_id and self._is_active_root(root)
+                and window.preview_state.record_for(root).latest_build_id == build_id
+                and (record.latest_build_id is None or record.latest_build_id < build_id)
+                and record.source_revision == revision and root not in window.compile_active_builds):
+            window.run_project_check([], switch_to_panel=False)
 
     def update_timer(self) -> None:
         window = self.window
@@ -631,6 +701,8 @@ class CompileController:
     def retire_manager(self, manager: CompileManager, *, timeout: float = 1.5) -> bool:
         """Revoke GUI ownership before waiting for a manager to stop."""
         window = self.window
+        if self._interactive_manager is manager:
+            self._interactive_manager = None
         self._deferred_dependencies.pop(manager.root_file, None)
         if window.compile_managers.get(manager.root_file) is manager:
             window.compile_managers.pop(manager.root_file, None)

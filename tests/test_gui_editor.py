@@ -216,6 +216,60 @@ class SourceIdleCompositionTests(TestCase):
             "remaining_ms": timer.remainingTime(), "conflict": self.tab.external_conflict,
         })
 
+    def test_interactive_preview_menu_persists_without_authorizing_a_build(self):
+        window = self.window
+        action = window.interactive_preview_action
+        self.assertFalse(action.isChecked())
+        with patch.object(window.pdf_panel, "set_interactive_preview",
+                          wraps=window.pdf_panel.set_interactive_preview) as viewer:
+            action.trigger()
+            viewer.assert_called_once_with(True)
+        self.assertTrue(window.app_settings.load_preferences().interactive_preview)
+        self.assertFalse(window.compile_authorized_roots)
+        self.assertIsNone(window.compile._interactive_manager)
+        with patch("app.gui.preferences_controller.SettingsDialog") as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.values.return_value = replace(window.preferences, interactive_preview=False)
+            window.show_settings_dialog()
+        self.assertTrue(window.preferences.interactive_preview)
+        reopened = MainWindow(settings_store=window.app_settings)
+        try:
+            self.assertTrue(reopened.interactive_preview_action.isChecked())
+            reopened.interactive_preview_action.trigger()
+            self.assertFalse(reopened.app_settings.load_preferences().interactive_preview)
+        finally:
+            reopened.close()
+
+    def test_interactive_preview_merges_edits_across_tabs_of_one_root(self):
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        child = self.root / "child.tex"
+        child.write_text("% !TeX root = main.tex\nChild\n", encoding="utf-8")
+        with patch.object(manager, "prewarm_preview") as prepare, patch.object(manager, "compile_async") as launch:
+            window.interactive_preview_action.trigger()
+            window.auto_compile_action.setChecked(True)
+            prepare.assert_not_called()
+            window.compile_authorized_roots.add(manager.root_file)
+            self.editor.insertPlainText("first")
+            self.assertTrue(prepare.called)
+            window.open_file(child)
+            other = window.current_tab()
+            other.manager = manager
+            for letter in "latest":
+                other.editor.insertPlainText(letter)
+            # Deliver the earlier tab's timeout while the later edit is still pending.
+            self.assertTrue(window.flush_pending_save(self.tab))
+            launch.assert_not_called()
+            self.assertTrue(wait_until(lambda: launch.call_count and not other.dirty))
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+            self.assertEqual(self.source.read_text(), self.editor.toPlainText())
+            self.assertEqual(child.read_text(), other.editor.toPlainText())
+            self.assertFalse(other.save_timer.isActive())
+            self.assertFalse(self.tab.save_timer.isActive())
+            window.auto_compile_action.setChecked(False)
+            self.assertIsNone(window.compile._interactive_manager)
+
     def test_candidate_and_cancel_do_not_write_compile_or_invalidate_source(self):
         from app.core.text_encoding import write_latex_text_atomic
         self.window.auto_compile_action.setChecked(True)

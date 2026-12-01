@@ -219,6 +219,13 @@ def build_actions(window: "MainWindow") -> None:
     build_menu.addAction(window.environment_doctor_action)
     build_menu.addSeparator()
     build_menu.addAction(window.auto_compile_action)
+    window.interactive_preview_action = QAction("交互式快速预览", window)
+    window.interactive_preview_action.setCheckable(True)
+    window.interactive_preview_action.setChecked(window.preferences.interactive_preview)
+    window.interactive_preview_action.setToolTip(
+        "预取相邻 PDF 页面。开启自动快速预览后，合并连续输入，并为当前 XeLaTeX 工程预热编译器。"
+    )
+    build_menu.addAction(window.interactive_preview_action)
     build_menu.addAction(window.word_count_action)
     build_menu.addAction(window.sync_pdf_action)
     window.engine_actions = {}

@@ -164,6 +164,38 @@ class GuiPreviewPipelineTests(TestCase):
                 self.assertEqual(record.last_successful_revision, record.source_revision)
                 self.assertEqual(tab.editor.textCursor().position(), cursor)
 
+    def test_delayed_preview_check_cannot_clear_newer_compile_diagnostics(self):
+        tab = self._add_document()
+        root = tab.manager.root_file
+        self._finish_success(tab, BuildPurpose.PREVIEW, 31)
+        revision = self.window.pdf_state.record_for(root).source_revision
+        with patch.object(self.window, "run_project_check") as check:
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            check.assert_called_once_with([], switch_to_panel=False)
+            self.window.pdf_state.begin_build(root, 32)
+            self.window.pdf_state.finish_build(root, 32, CompileOutcome.LATEX_ERROR)
+            self.assertEqual(self.window.displayed_pdfs[root].build_id, 31)
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            self.assertEqual(check.call_count, 1)
+
+    def test_unsaved_manager_binding_on_child_still_stops_and_cleans_its_root(self):
+        tab = self._add_document("\\documentclass{article}\n\\input{chapters/one}\n")
+        manager = tab.manager
+        self.window.project_files.set_project_root(self.directory)
+        child = self.directory / "chapters" / "one.tex"
+        child.parent.mkdir()
+        child.write_text("% !TeX root = ../main.tex\nChapter\n", encoding="utf-8")
+        self.window.open_file(child)
+        self.assertIsNone(self.window.current_tab().manager)
+        self.assertEqual(self.window._compile_root_for_tab(self.window.current_tab()), manager.root_file)
+        with patch.object(manager, "stop_current", return_value=True) as stop:
+            self.window.compile.stop_current()
+        stop.assert_called_once()
+        manager.output_dir.mkdir(exist_ok=True)
+        (manager.output_dir / "main.aux").touch()
+        self.assertTrue(self.window.compile.clean_build_cache())
+        self.assertFalse(manager.output_dir.exists())
+
     def test_failed_final_preserves_immediate_statistics_request_and_stale_pdf(self):
         tab = self._add_document()
         pdf = self._finish_success(tab, BuildPurpose.FINAL, 1)

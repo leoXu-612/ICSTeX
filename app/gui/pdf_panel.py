@@ -66,6 +66,7 @@ class PdfPanel(QWidget):
         self.current_logical_key: Path | None = None
         self._document: Any = None
         self._view: Any = None
+        self._interactive_preview = None
         self._view_has_loaded_document = False
         self._has_pages = False
         self._search_model: Any = None
@@ -206,6 +207,21 @@ class PdfPanel(QWidget):
         label.setText(label.fontMetrics().elidedText(
             self._export_target_text, Qt.TextElideMode.ElideMiddle, max(1, label.width())))
 
+    def set_interactive_preview(self, enabled: bool) -> None:
+        """Enable adjacent-page rendering on the current viewer, including future reloads."""
+        if self._view is None:
+            return
+        preview = self._interactive_preview
+        if preview is None and enabled:
+            from app.gui.pdf_page_prefetch import AdjacentPagePreview
+            self._interactive_preview = AdjacentPagePreview(self._view, self._page_size_and_scale)
+        elif preview is not None and enabled != preview.enabled:
+            if enabled or preview.stale or preview.verify_dpr:
+                preview.set_enabled(enabled)
+            else:
+                preview.close()
+                self._interactive_preview = None
+
     def _create_pdf_view(self):
         view = QPdfView(self)
         if sys.platform == "darwin" and QApplication.platformName() == "cocoa":
@@ -245,6 +261,11 @@ class PdfPanel(QWidget):
         old.deleteLater()
         if self._search_previous_focus and self._search_previous_focus() is old:
             self._search_previous_focus = weakref.ref(self._view)
+        if self._interactive_preview is not None:
+            enabled = self._interactive_preview.enabled
+            self._interactive_preview.close()
+            self._interactive_preview = None
+            self.set_interactive_preview(enabled)
         self.viewChanged.emit(self._view)
         return focused
 
@@ -881,6 +902,10 @@ class PdfPanel(QWidget):
     def _page_geometry(self, page_index: int) -> tuple[float, float, float, float, float] | None:
         if self._view is None or self._document is None:
             return None
+        if self._interactive_preview is not None:
+            cached = self._interactive_preview.cached_geometry(page_index)
+            if cached is not None:
+                return cached
         margins = self._view.documentMargins()
         pages = [self._page_size_and_scale(index) for index in range(self._document.pageCount())]
         size, zoom = pages[page_index]

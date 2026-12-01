@@ -30,6 +30,7 @@ from app.core.paths import (
 from app.core.process_env import latex_subprocess_env
 from app.core.macos_compiler_sandbox import macos_sandbox_launch
 from app.core.project_dependencies import read_project_bytes, read_recorder_dependencies
+from app.core.warm_preview import WarmCancelled, WarmPreview, WarmTimeout, prepare_include_directories
 
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,54 @@ class CompileManager:
         self._scheduled_request: _CompileRequest | None = None
         self._pending_request: _CompileRequest | None = None
         self._active_job_key: CompileJobKey | None = None
+        self._interactive_preview = False
+        self._preview_overlay: Path | None = None
+        self._last_preview_search: tuple[Path | None, str | None] | None = None
+        self._warm: WarmPreview | None = None
+        self._warm_workers: set[WarmPreview] = set()
+
+    def set_interactive_preview(self, enabled: bool) -> None:
+        with self._lock:
+            self._interactive_preview = enabled
+            if enabled:
+                self._prewarm_locked()
+            else:
+                self._discard_warm_locked()
+
+    def prewarm_preview(self) -> None:
+        """Schedule standby preparation without inspecting files on the caller."""
+        with self._lock:
+            self._prewarm_locked()
+
+    def _prewarm_locked(self) -> None:
+        if not self._interactive_preview or self._retired or self._running or self._stop_requested:
+            return
+        eligible = (self.engine is LaTeXEngine.XELATEX and not self.restricted_io
+                    and self.toolchain.xelatex and self.toolchain.latexmk)
+        if self._warm is not None:
+            if (eligible and self._warm.root == self.root_file and self._warm.toolchain == self.toolchain
+                    and self._warm.overlay == self._preview_overlay):
+                return
+            self._discard_warm_locked()
+        if eligible:
+            worker = WarmPreview(self.root_file, self.toolchain, self._preview_overlay,
+                                 self._signal_process_tree, self._warm_finished)
+            self._warm_workers.add(worker)
+            self._warm = worker
+            worker.start()
+
+    def _discard_warm_locked(self) -> None:
+        if self._warm is not None:
+            self._warm.cancel()
+            self._warm = None
+
+    def _warm_finished(self, worker: WarmPreview) -> None:
+        with self._lock:
+            self._warm_workers.discard(worker)
+            if self._warm is worker:
+                self._warm = None
+            if not self._warm_workers and not self._running and not self._launch_count:
+                self._stop_requested = False
 
     @property
     def pdf_file(self) -> Path:
@@ -391,6 +440,7 @@ class CompileManager:
             self._idle_event.clear()
 
         build_id = next(_BUILD_IDS)
+        successful = False
         try:
             if self.on_started:
                 self.on_started(self.root_file, build_id)
@@ -426,6 +476,7 @@ class CompileManager:
                         if selected is BuildPurpose.FINAL else None)
             result = replace(result, job_key=request.key, recorder_inputs=recorder,
                              input_evidence=evidence, tool_versions=versions, pdf_identity=identity)
+            successful = result.outcome is CompileOutcome.SUCCESS
             if self.on_finished:
                 self.on_finished(result)
             return result
@@ -448,6 +499,21 @@ class CompileManager:
                 self._active_purpose = None
                 self._active_job_key = None
                 self._drain_locked()
+                if not successful:
+                    self._discard_warm_locked()
+                    if selected is BuildPurpose.PREVIEW:
+                        self._last_preview_search = None
+                elif request.cancel_generation == self._cancel_generation:
+                    self._prewarm_locked()
+
+    def discard_pending_preview(self) -> None:
+        """Drop obsolete automatic work while preserving an active job or queued FINAL."""
+        with self._lock:
+            if self._scheduled_purpose is BuildPurpose.PREVIEW:
+                self._clear_timer_locked()
+            if self._pending_purpose is BuildPurpose.PREVIEW:
+                self._pending_request = None
+                self._pending_purpose = None
 
     def cancel_pending(self) -> None:
         with self._lock:
@@ -465,7 +531,11 @@ class CompileManager:
         with self._lock:
             self._cancel_pending_locked()
             busy = self._running or self._launch_count > 0
-            if not busy:
+            has_warm = bool(self._warm_workers)
+            for worker in self._warm_workers:
+                worker.cancel()
+            self._warm = None
+            if not (busy or has_warm):
                 return False
             self._stop_requested = True
             process = self._process
@@ -514,7 +584,12 @@ class CompileManager:
             pass  # Exit races are expected; never turn this into an idle claim.
 
     def wait_until_idle(self, timeout: float = 1.5) -> bool:
-        return self._idle_event.wait(max(0.0, timeout))
+        deadline = time.monotonic() + max(0.0, timeout)
+        if not self._idle_event.wait(max(0.0, timeout)):
+            return False
+        with self._lock:
+            draining = self._warm_workers - {self._warm}
+        return all(worker.done.wait(max(0.0, deadline - time.monotonic())) for worker in draining)
 
     def retire(self, timeout: float = 1.5) -> bool:
         """Permanently reject new work and suppress callbacks from this manager."""
@@ -588,11 +663,21 @@ class CompileManager:
             command_root = Path(os.path.relpath(self.root_file, self.root_file.parent))
             command_output = Path(os.path.relpath(output_dir, self.root_file.parent))
         command = toolchain.compile_command(command_root, command_output, engine)
+        preview_search = (preparation.overlay_dir, preparation.manifest_digest)
         if (purpose is BuildPurpose.PREVIEW and engine is LaTeXEngine.XELATEX
                 and toolchain.latexmk and not restricted_io):
             # Lossless fast compression: preview latency matters more than a
             # slightly smaller temporary PDF. FINAL retains the driver defaults.
             command[1:1] = ["-e", '$xdvipdfmx = "xdvipdfmx -E -z 1 -o %D %O %S";']
+            # A different TEXINPUTS/manifest can shadow a recorded input
+            # without changing that file. latexmk cannot infer this from FLS.
+            with self._lock:
+                interactive = self._interactive_preview
+                search_changed = self._last_preview_search != preview_search
+            if interactive:
+                prepare_include_directories(self.root_file, output_dir)
+                if search_changed and (output_dir / f"{self.root_file.stem}.fdb_latexmk").is_file():
+                    command.insert(1, "-g")
         if purpose is BuildPurpose.FINAL and toolchain.latexmk:
             # A cache hit cannot bind the current input hashes to its old PDF.
             # Re-run all rules without cleaning; PREVIEW remains incremental.
@@ -620,47 +705,79 @@ class CompileManager:
             }
             if restricted_io and sys.platform == "darwin":
                 popen_kwargs.update(stdin=subprocess.DEVNULL, close_fds=True)
+            warm = None
+            eligible = (purpose is BuildPurpose.PREVIEW and not restricted_io
+                        and engine is LaTeXEngine.XELATEX and command[0] == toolchain.latexmk
+                        and "-norc" in command and "-xelatex" in command and command[-1] == str(self.root_file)
+                        and output_dir == self.preview_output_dir
+                        and (key is None or key.root_file == self.root_file))
             with self._lock:
                 stop_requested = self._stop_requested or self._retired
+                if purpose is BuildPurpose.PREVIEW:
+                    self._preview_overlay = preparation.overlay_dir
+                    if self._warm is not None:
+                        if (eligible and self._warm.root == self.root_file
+                                and self._warm.toolchain == toolchain and self._warm.overlay == preparation.overlay_dir):
+                            # Opt-out only disposes standby. Stop/retire still own
+                            # the claimed pair through _warm_workers until reaped.
+                            warm, self._warm = self._warm, None
+                        else:
+                            self._discard_warm_locked()
             if stop_requested:
                 return self._simple_result(
                     build_id, CompileOutcome.STOPPED, returncode=-15,
                     stderr="编译已在准备阶段停止。", purpose=purpose,
                     duration_seconds=time.perf_counter() - start,
                 )
-            if timeout_seconds is not None:
-                timeout_seconds = max(0.0, timeout_seconds - (time.perf_counter() - start))
-                if timeout_seconds == 0:
+            deadline = None if timeout_seconds is None else start + timeout_seconds
+            execution = None
+            if warm is not None:
+                remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
+                execution = warm.run(command, environment, remaining)
+            if execution is not None:
+                command, returncode = execution.command, execution.returncode
+                stdout, stderr = execution.stdout, ""
+            else:
+                remaining = None if deadline is None else max(0.0, deadline - time.perf_counter())
+                if remaining == 0:
                     return self._simple_result(
                         build_id, CompileOutcome.TIMEOUT, returncode=-15,
                         stderr="编译准备超时，未启动编译器。", purpose=purpose,
                         duration_seconds=time.perf_counter() - start,
                     )
-            if os.name == "nt":
-                # A new process group lets stop/timeout kill latexmk and the
-                # engine children it spawns (taskkill /T targets the tree).
-                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-            else:
-                # Session leader: os.killpg(pid, SIGTERM/SIGKILL) covers the
-                # whole driver+engine tree so engine children cannot survive
-                # and hold the stdout/stderr pipes open after a timeout.
-                popen_kwargs["start_new_session"] = True
-            process = subprocess.Popen(command, **popen_kwargs)
-            with self._lock:
-                self._process = process
-                stop_requested = self._stop_requested or self._retired
-            if stop_requested:
-                self._signal_process_tree(process, force=True, budget=1.0)
-            if timeout_seconds is None:
-                stdout, stderr = process.communicate()
-            else:
-                try:
-                    stdout, stderr = process.communicate(timeout=timeout_seconds)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    self._terminate_process(process)
+                with self._lock:
+                    if self._stop_requested or self._retired:
+                        raise WarmCancelled
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                else:
+                    popen_kwargs["start_new_session"] = True
+                process = subprocess.Popen(command, **popen_kwargs)
+                with self._lock:
+                    self._process = process
+                    stop_requested = self._stop_requested or self._retired
+                if stop_requested:
+                    self._signal_process_tree(process, force=True, budget=1.0)
+                if remaining is None:
                     stdout, stderr = process.communicate()
-            returncode = process.returncode
+                else:
+                    try:
+                        stdout, stderr = process.communicate(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        self._terminate_process(process)
+                        stdout, stderr = process.communicate()
+                returncode = process.returncode
+        except WarmCancelled:
+            return self._simple_result(
+                build_id, CompileOutcome.STOPPED, returncode=-15, stderr="编译已在准备或执行阶段停止。",
+                purpose=purpose, duration_seconds=time.perf_counter() - start,
+            )
+        except WarmTimeout:
+            return self._simple_result(
+                build_id, CompileOutcome.TIMEOUT, returncode=-15, stderr="编译超时，已终止进程。",
+                purpose=purpose, duration_seconds=time.perf_counter() - start,
+            )
         except OSError as exc:
             duration = time.perf_counter() - start
             return self._simple_result(
@@ -702,6 +819,10 @@ class CompileManager:
             outcome = CompileOutcome.OUTPUT_MISSING
         else:
             outcome = CompileOutcome.SUCCESS
+
+        if purpose is BuildPurpose.PREVIEW:
+            with self._lock:
+                self._last_preview_search = preview_search if outcome is CompileOutcome.SUCCESS else None
 
         return CompileResult(
             root_file=self.root_file,

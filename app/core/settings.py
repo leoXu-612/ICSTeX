@@ -30,6 +30,7 @@ class AppPreferences:
     soft_wrap: bool = True
     ui_scale: float = 1.0
     density: str = "comfortable"
+    interactive_preview: bool = False
 
 
 class AppSettings:
@@ -41,6 +42,7 @@ class AppSettings:
             default_engine=_engine(self.settings.value("editor/default_engine", LaTeXEngine.AUTO.value)),
             auto_compile=_bool(self.settings.value("editor/auto_compile", True)),
             fast_preview=_bool(self.settings.value("compile/fast_preview", True)),
+            interactive_preview=_bool(self.settings.value("compile/interactive_preview", False)),
             save_debounce_ms=_int(self.settings.value("editor/save_debounce_ms", 800), 200, 5000),
             compile_debounce_ms=_int(self.settings.value("editor/compile_debounce_ms", 1200), 300, 10000),
             editor_font_size=_int(self.settings.value("editor/font_size", 13), 9, 28),
@@ -57,6 +59,7 @@ class AppSettings:
         self.settings.setValue("editor/default_engine", preferences.default_engine.value)
         self.settings.setValue("editor/auto_compile", preferences.auto_compile)
         self.settings.setValue("compile/fast_preview", preferences.fast_preview)
+        self.settings.setValue("compile/interactive_preview", preferences.interactive_preview)
         self.settings.setValue("editor/save_debounce_ms", preferences.save_debounce_ms)
         self.settings.setValue("editor/compile_debounce_ms", preferences.compile_debounce_ms)
         self.settings.setValue("editor/font_size", preferences.editor_font_size)

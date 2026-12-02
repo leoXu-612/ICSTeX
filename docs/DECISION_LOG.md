@@ -731,3 +731,22 @@ WebView 或第二个解析栈。复用原 Lucide 图标集，新增 grip-vertica
 [TexSoup](https://github.com/alvinwan/TexSoup)、
 [tree-sitter-latex](https://github.com/latex-lsp/tree-sitter-latex)、
 [Blockly 代码生成](https://developers.google.com/blockly/guides/create-custom-blocks/code-generation/block-code)。
+
+## D030 - Optional interactive preview
+
+状态：Accepted
+
+确认日期：2026-12-02
+
+“编译 → 交互式快速预览”是本机偏好，默认关闭。启用后，已授权工程的文本修改沿用原子保存和
+依赖核对，按编译 root 合并。新的输入取代排队的旧 PREVIEW，手动请求的 FINAL 保有原优先级。
+
+普通 XeLaTeX 快速预览可预先启动排版和 XDV 转换进程。latexmk 继续决定实际需要执行的规则、
+引用和文献处理及重跑次数。只有当前工程、命令和输入搜索环境相符的规则可使用待命进程。
+XeLaTeX 在原生输入提示处等待，收到主文件后才载入格式和工程宏包。每个管理器使用自己的工作目录，
+为已接受的构建保留独立的 PDF 和 SyncTeX 副本。查看器释放旧版本后才回收其文件。
+正式输出和受限编译走原有路径。停用、停止或关闭工程时要区分待命进程与已交给构建的作业。
+
+PDF 阅读器只保留有字节预算的相邻页预取，按实际设备像素尺寸绘制。更换内容或几何后使旧结果失效，
+搜索结果等依赖 Qt 叠加绘制的状态交给原生查看器。编译延迟按末键至正确修订可见计量，翻页延迟按
+页面请求至正确像素计量。真实工程上的收益与验证范围见本分支的 PROJECT_STATE。

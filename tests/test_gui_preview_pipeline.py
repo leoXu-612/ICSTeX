@@ -164,6 +164,95 @@ class GuiPreviewPipelineTests(TestCase):
                 self.assertEqual(record.last_successful_revision, record.source_revision)
                 self.assertEqual(tab.editor.textCursor().position(), cursor)
 
+    def test_delayed_preview_check_cannot_clear_newer_compile_diagnostics(self):
+        tab = self._add_document()
+        root = tab.manager.root_file
+        self._finish_success(tab, BuildPurpose.PREVIEW, 31)
+        revision = self.window.pdf_state.record_for(root).source_revision
+        with patch.object(self.window, "run_project_check") as check:
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            check.assert_called_once_with([], switch_to_panel=False)
+            self.window.pdf_state.begin_build(root, 32)
+            self.window.pdf_state.finish_build(root, 32, CompileOutcome.LATEX_ERROR)
+            self.assertEqual(self.window.displayed_pdfs[root].build_id, 31)
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            self.assertEqual(check.call_count, 1)
+
+    def test_display_pins_preview_and_releases_it_after_switch_or_clear(self):
+        tab = self._add_document()
+        released = []
+        def pin(path):
+            return lambda: released.append(path)
+
+        with patch.object(tab.manager, "retain_preview_pdf", side_effect=pin):
+            first = self._finish_success(tab, BuildPurpose.PREVIEW, 31)
+            self.assertEqual(released, [])
+            self._finish_success(tab, BuildPurpose.FINAL, 32)
+            self.assertEqual(released, [first])
+            self.window._mark_source_edited(tab)
+            second = self._finish_success(tab, BuildPurpose.PREVIEW, 33)
+            self.assertEqual(released, [first])
+            self.window.pdf_panel.clear_pdf()
+            self.assertEqual(released, [first, second])
+
+    def test_unsaved_manager_binding_on_child_still_stops_and_cleans_its_root(self):
+        tab = self._add_document("\\documentclass{article}\n\\input{chapters/one}\n")
+        manager = tab.manager
+        self.window.project_files.set_project_root(self.directory)
+        child = self.directory / "chapters" / "one.tex"
+        child.parent.mkdir()
+        child.write_text("% !TeX root = ../main.tex\nChapter\n", encoding="utf-8")
+        self.window.open_file(child)
+        self.assertIsNone(self.window.current_tab().manager)
+        self.assertEqual(self.window._compile_root_for_tab(self.window.current_tab()), manager.root_file)
+        with patch.object(manager, "stop_current", return_value=True) as stop:
+            self.window.compile.stop_current()
+        stop.assert_called_once()
+        manager.output_dir.mkdir(exist_ok=True)
+        (manager.output_dir / "main.aux").touch()
+        self.assertTrue(self.window.compile.clean_build_cache())
+        self.assertFalse(manager.output_dir.exists())
+
+    def test_clean_cache_preserves_another_windows_live_root(self):
+        tab = self._add_document()
+        manager = tab.manager
+        peer = MainWindow(settings_store=self.window.app_settings)
+        try:
+            peer.open_file(tab.path)
+            peer.current_tab().manager = peer.create_compile_manager(tab.path)
+            manager.output_dir.mkdir(exist_ok=True)
+            marker = manager.output_dir / "main.aux"
+            marker.write_text("previous", encoding="utf-8")
+            with patch.object(QMessageBox, "warning"):
+                self.assertFalse(self.window.compile.clean_build_cache())
+            self.assertEqual(marker.read_text(), "previous")
+        finally:
+            peer.close()
+
+    def test_deferred_root_preview_survives_closing_the_original_editor(self):
+        from unittest.mock import PropertyMock
+        window = self.window
+        tab = self._add_document("\\documentclass{article}\n\\input{child}\n")
+        root, manager = tab.path, tab.manager
+        child = self.directory / "child.tex"
+        child.write_text("% !TeX root = main.tex\nChapter\n")
+        window.open_file(child)
+        sibling = window.current_tab()
+        sibling.manager = manager
+        window.compile_authorized_roots.add(root)
+        window.auto_compile_action.setChecked(True)
+        with patch.object(manager, "compile_async") as launch, \
+                patch.object(type(window.dependencies), "memberships_current", new_callable=PropertyMock) as ready:
+            ready.return_value = False
+            window.compile.compile_for_root(root, BuildPurpose.PREVIEW, reason="编辑器空闲", immediate=True)
+            self.assertIn(root, window.compile._deferred_dependencies)
+            window.close_tab(window.editor_tabs.indexOf(tab.editor))
+            self.assertIs(window.current_tab(), sibling)
+            launch.assert_not_called()
+            ready.return_value = True
+            window.compile.resume_dependencies()
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+
     def test_failed_final_preserves_immediate_statistics_request_and_stale_pdf(self):
         tab = self._add_document()
         pdf = self._finish_success(tab, BuildPurpose.FINAL, 1)

@@ -110,7 +110,8 @@ class PreferencesController:
         dialog = SettingsDialog(window.preferences, window)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self.apply_preferences(dialog.values(), save=True)
+        values = replace(dialog.values(), interactive_preview=window.preferences.interactive_preview)
+        self.apply_preferences(values, save=True)
         window.statusBar().showMessage("设置已保存。", 4000)
 
     def apply_preferences(self, preferences: AppPreferences, *, save: bool = False) -> None:
@@ -122,6 +123,7 @@ class PreferencesController:
         window = self.window
         previous_engine = window.current_engine
         previous_compile_delay = window.compile_debounce_ms
+        previous_interactive = window.preferences.interactive_preview
         window.preferences = preferences
         window.save_debounce_ms = preferences.save_debounce_ms
         window.compile_debounce_ms = preferences.compile_debounce_ms
@@ -129,6 +131,7 @@ class PreferencesController:
         for control, value in (
             (window.auto_compile_action, preferences.auto_compile),
             (window.auto_compile_toggle, preferences.auto_compile),
+            (window.interactive_preview_action, preferences.interactive_preview),
             (window.auto_item_action, preferences.auto_item),
             (window.auto_environment_action, preferences.auto_environment),
             (window.auto_pairs_action, preferences.auto_pairs),
@@ -152,6 +155,9 @@ class PreferencesController:
         elif previous_compile_delay != window.compile_debounce_ms:
             window.compile.rebuild_managers()
 
+        if previous_interactive != preferences.interactive_preview:
+            window.pdf_panel.set_interactive_preview(preferences.interactive_preview)
+        window.compile.sync_interactive_manager()
         if save:
             window.app_settings.save_preferences(preferences)
 
@@ -161,6 +167,7 @@ class PreferencesController:
             window.preferences,
             default_engine=window.current_engine,
             auto_compile=window.auto_compile_action.isChecked(),
+            interactive_preview=window.interactive_preview_action.isChecked(),
             auto_item=window.auto_item_action.isChecked(),
             auto_environment=window.auto_environment_action.isChecked(),
             auto_pairs=window.auto_pairs_action.isChecked(),
@@ -169,7 +176,13 @@ class PreferencesController:
 
     def persist_preferences_from_ui(self) -> None:
         window = self.window
+        previous = window.preferences
         window.preferences = self.preferences_from_ui()
+        if previous.interactive_preview != window.preferences.interactive_preview:
+            window.pdf_panel.set_interactive_preview(window.preferences.interactive_preview)
+        if (previous.auto_compile != window.preferences.auto_compile
+                or previous.interactive_preview != window.preferences.interactive_preview):
+            window.compile.sync_interactive_manager()
         window.app_settings.save_preferences(window.preferences)
 
     # --- recent files / projects -------------------------------------------

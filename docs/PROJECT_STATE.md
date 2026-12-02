@@ -1,6 +1,6 @@
 # ICSTeX Project State
 
-更新时间：2026-11-06（Asia/Taipei）
+更新时间：2026-12-02（Asia/Taipei）
 
 本文件是当前已验证状态的权威来源；历史证据写入 `PROJECT_LOG.md`，未来计划写入
 `docs/ROADMAP.md`，长期约束写入 `docs/DECISION_LOG.md`。
@@ -19,6 +19,20 @@
   delivery records back to main; no direct push, rule bypass or Actions activation.
 
 ## Product and Source State
+
+### 交互式快速预览（2026-12-02，源码分支）
+
+- 代码提交 `1bc97aa`，分支 `codex/interactive-preview`，基于本机 Beta 5 源码 `5141b06`。
+  入口为“编译 → 交互式快速预览”，默认关闭。适用的 XeLaTeX 规则复用待命进程，
+  latexmk 负责引用收敛和辅助工具。连续输入按 root 合并，PDF 按阅读方向预取一页。
+- 读取已接受的交互式 PDF 时同时保留其 SyncTeX，切换或清空阅读器后释放。
+  点击关闭时暂停相关自动写入，已选择放弃的文稿不会因随后取消关闭另一个标签而自动落盘。
+- 编译检查及完整离屏回归通过，2090 项。另在隔离副本与前端工作树快照进行 Git 合并，
+  无冲突，116 项界面与集成检查通过。该合并副本在 Cocoa 原生窗口完成 26 页工程的正式编译、
+  两次自动预览、暖进程核实及下一页真实像素核对。设计约束见 D030。安装版本以下一节为准。
+- 两份真实工程副本的 96 个配对测试会话完成。开启模式后 96 段输入各触发一次预览。
+  144 组构建、2736 页输出对照一致。8 个编译条件、40 个翻页条件均未同时达到基线
+  中位数和 P95 的 10% 门槛。[实测方法、数据与适用范围](interactive-preview-validation-2026-12-02.md)
 
 ### 当前本机交付：离线文献检索与历史差异预览（2026-11-06，本地 Beta 5）
 

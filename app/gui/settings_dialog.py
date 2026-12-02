@@ -6,6 +6,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -16,6 +18,8 @@ from PySide6.QtWidgets import (
 
 from app.core.latex_tools import LaTeXEngine
 from app.core.settings import AppPreferences
+from app.core.ui_labels import format_ocr_status
+from app.gui.theme import PRIMARY_BUTTON_STATE_STYLE
 
 
 class SettingsDialog(QDialog):
@@ -66,21 +70,57 @@ class SettingsDialog(QDialog):
         )
 
     def _build(self) -> None:
+        self.resize(520, 540)
         layout = QVBoxLayout(self)
-        form = QFormLayout()
-        form.addRow("默认编译器", self.engine_combo)
-        form.addRow("自动编译", self.auto_compile_check)
-        form.addRow("快速预览", self.fast_preview_check)
-        form.addRow("自动保存延迟", self.save_debounce_spin)
-        form.addRow("自动编译延迟", self.compile_debounce_spin)
-        form.addRow("编辑器字号", self.font_size_spin)
-        form.addRow("列表辅助", self.auto_item_check)
-        form.addRow("环境补全", self.auto_environment_check)
-        form.addRow("括号配对", self.auto_pairs_check)
-        form.addRow("代码片段", self.snippets_check)
-        form.addRow("自动换行", self.soft_wrap_check)
-        layout.addLayout(form)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
 
+        compile_title = QLabel("编译与预览")
+        compile_title.setObjectName("settingsGroupTitle")
+        layout.addWidget(compile_title)
+        compile_form = QFormLayout()
+        compile_form.setHorizontalSpacing(14)
+        compile_form.setVerticalSpacing(8)
+        compile_form.addRow("默认编译器", self.engine_combo)
+        compile_form.addRow("自动保存延迟", self.save_debounce_spin)
+        compile_form.addRow("自动编译延迟", self.compile_debounce_spin)
+        layout.addLayout(compile_form)
+        compile_checks = QHBoxLayout()
+        compile_checks.setSpacing(18)
+        compile_checks.addWidget(self.auto_compile_check)
+        compile_checks.addWidget(self.fast_preview_check)
+        compile_checks.addStretch()
+        layout.addLayout(compile_checks)
+
+        editor_title = QLabel("编辑体验")
+        editor_title.setObjectName("settingsGroupTitle")
+        layout.addWidget(editor_title)
+        editor_form = QFormLayout()
+        editor_form.setHorizontalSpacing(14)
+        editor_form.setVerticalSpacing(8)
+        editor_form.addRow("编辑器字号", self.font_size_spin)
+        layout.addLayout(editor_form)
+        editor_checks = QGridLayout()
+        editor_checks.setContentsMargins(0, 2, 0, 4)
+        editor_checks.setHorizontalSpacing(18)
+        editor_checks.setVerticalSpacing(6)
+        editor_checks.addWidget(self.auto_item_check, 0, 0)
+        editor_checks.addWidget(self.auto_environment_check, 0, 1)
+        editor_checks.addWidget(self.auto_pairs_check, 1, 0)
+        editor_checks.addWidget(self.snippets_check, 1, 1)
+        editor_checks.addWidget(self.soft_wrap_check, 2, 0)
+        layout.addLayout(editor_checks)
+
+        ocr_card = QFrame()
+        ocr_card.setObjectName("wizardPreviewCard")
+        ocr_layout = QVBoxLayout(ocr_card)
+        ocr_layout.setContentsMargins(12, 10, 12, 10)
+        ocr_layout.setSpacing(6)
+        ocr_title = QLabel("可选本地识别")
+        ocr_title.setObjectName("settingsGroupTitle")
+        ocr_hint = QLabel("不影响核心写作与本地编译功能；模型与识别均在本机运行。")
+        ocr_hint.setObjectName("panelHint")
+        ocr_hint.setWordWrap(True)
         self.ocr_status = QLabel("公式识别 (pix2tex)：检测中…")
         self.ocr_status.setWordWrap(True)
         self.text_ocr_status = QLabel("文字识别 (RapidOCR)：检测中…")
@@ -93,16 +133,27 @@ class SettingsDialog(QDialog):
         ocr_row.addWidget(self.ocr_install_button)
         ocr_row.addWidget(self.ocr_remove_button)
         ocr_row.addStretch()
-        layout.addWidget(QLabel("可选本地工具（不影响核心功能）："))
-        layout.addWidget(self.ocr_status)
-        layout.addWidget(self.text_ocr_status)
-        layout.addLayout(ocr_row)
         license_label = QLabel("模型权重许可 CC BY-NC-SA；仅本地使用，不随项目/导出包分发。")
+        license_label.setObjectName("panelHint")
         license_label.setWordWrap(True)
-        layout.addWidget(license_label)
+        ocr_layout.addWidget(ocr_title)
+        ocr_layout.addWidget(ocr_hint)
+        ocr_layout.addWidget(self.ocr_status)
+        ocr_layout.addWidget(self.text_ocr_status)
+        ocr_layout.addLayout(ocr_row)
+        ocr_layout.addWidget(license_label)
+        layout.addWidget(ocr_card)
         self._refresh_ocr_status()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if ok_button is not None:
+            ok_button.setText("保存设置")
+            ok_button.setObjectName("primaryButton")
+            ok_button.setStyleSheet(PRIMARY_BUTTON_STATE_STYLE)
+        if cancel_button is not None:
+            cancel_button.setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -118,7 +169,8 @@ class SettingsDialog(QDialog):
 
     def _refresh_ocr_status(self) -> None:
         manager = self._get_ocr_manager()
-        self.ocr_status.setText(f"公式识别 (pix2tex)：{manager.status() if manager else '未安装'}")
+        status_text = format_ocr_status(manager.status()) if manager else "未安装"
+        self.ocr_status.setText(f"公式识别 (pix2tex)：{status_text}")
         from app.services.recognition.runtime_manager import detect
 
         detected = detect()

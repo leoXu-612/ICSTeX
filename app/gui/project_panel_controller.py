@@ -17,7 +17,12 @@ from PySide6.QtWidgets import QMessageBox
 from shiboken6 import isValid
 
 from app.core.diagnostics import Diagnostic, analyze_project
-from app.core.history import list_snapshots, read_snapshot, history_difference
+from app.core.history import (
+    history_difference,
+    list_snapshots,
+    read_snapshot,
+    structured_history_difference,
+)
 from app.core.asset_index import AssetIndex
 from app.core.file_observation import file_signature
 from app.core.import_metrics import import_metrics
@@ -243,8 +248,14 @@ class ProjectPanelController:
                 raise ValueError("所选历史不属于当前文件，未读取该路径。")
             text = read_snapshot(record, expected_source=source)
             difference = history_difference(text, original)
-            dialog = HistoryDiffDialog(source.name, record.created_at.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-                                       difference, window)
+            structured = structured_history_difference(text, original) if difference else ()
+            dialog = HistoryDiffDialog(
+                source.name,
+                record.created_at.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                difference,
+                window,
+                structured=structured,
+            )
             dialog.exec()
         except (OSError, ValueError) as exc:
             if isValid(window):

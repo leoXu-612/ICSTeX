@@ -5,8 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QImageReader, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -35,6 +38,7 @@ from PySide6.QtWidgets import (
 from app.core.history import HistorySnapshot
 from app.core.citation_syntax import parse_bibliography
 from app.core.reference_search import ReferenceEntry, reference_entries, matching_references
+from app.core.ui_labels import format_reference_secondary, template_badge
 from app.core.image_assets import ImageAsset
 from app.core.latex_insertions import all_templates
 from app.core.latex_tools import LaTeXEngine
@@ -47,9 +51,78 @@ from app.core.project_tools import (BibEntrySpec, LabelInfo, ProjectInitSpec,
 from app.gui.responsive.helpers import ButtonFlowLayout
 from app.gui.table_navigation import enable_table_key_activation
 from app.gui.dialog_combo_box import DialogComboBox
-from app.gui.theme import PRIMARY_BUTTON_STATE_STYLE
+from app.gui.theme import (
+    COLOR_BORDER_SOFT,
+    COLOR_HOVER,
+    COLOR_SELECTED,
+    COLOR_TEXT,
+    COLOR_TEXT_MUTED,
+    PRIMARY_BUTTON_STATE_STYLE,
+)
 from app.gui.assets import asset_path
 from app.gui.insert_panel import scrollable_panel
+
+
+class _ReferenceCardDelegate(QStyledItemDelegate):
+    """Paint two-line reference cards in narrow docks while keeping all 5 columns."""
+
+    def __init__(self, table: QTableWidget) -> None:
+        super().__init__(table)
+        self._table = table
+        self.compact = False
+
+    def sizeHint(self, option, index):
+        if not self.compact or index.column() != 0:
+            return super().sizeHint(option, index)
+        metrics = option.fontMetrics
+        height = max(46, metrics.height() * 2 + 14)
+        return QSize(max(120, self._table.viewport().width()), height)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        if not self.compact or index.column() != 0:
+            super().paint(painter, option, index)
+            return
+        row = index.row()
+        key_item = self._table.item(row, 0)
+        title_item = self._table.item(row, 1)
+        author_item = self._table.item(row, 2)
+        year_item = self._table.item(row, 3)
+        key = key_item.text() if key_item else ""
+        title = (title_item.text().strip() if title_item else "") or key
+        author = author_item.text() if author_item else ""
+        year = year_item.text() if year_item else ""
+        secondary = format_reference_secondary(author, year, key if title != key else "")
+
+        painter.save()
+        rect = option.rect
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(rect, QColor(COLOR_SELECTED))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(rect, QColor(COLOR_HOVER))
+        painter.setPen(QColor(COLOR_BORDER_SOFT))
+        painter.drawLine(rect.left() + 8, rect.bottom(), rect.right() - 8, rect.bottom())
+
+        inner = rect.adjusted(10, 6, -10, -6)
+        half = max(14, inner.height() // 2)
+        top_rect = QRect(inner.left(), inner.top(), inner.width(), half)
+        bottom_rect = QRect(inner.left(), inner.top() + half + 1, inner.width(), max(12, inner.height() - half - 1))
+
+        title_font = QFont(option.font)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        painter.setPen(QColor(COLOR_TEXT))
+        title_text = painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, top_rect.width())
+        painter.drawText(top_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_text)
+
+        if secondary:
+            meta_font = QFont(option.font)
+            if meta_font.pointSizeF() > 0:
+                meta_font.setPointSizeF(max(9.0, meta_font.pointSizeF() - 1.5))
+            painter.setFont(meta_font)
+            painter.setPen(QColor(COLOR_TEXT_MUTED))
+            meta_text = painter.fontMetrics().elidedText(secondary, Qt.TextElideMode.ElideRight, bottom_rect.width())
+            painter.drawText(bottom_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, meta_text)
+        painter.restore()
 
 
 _IMAGE_THUMBNAIL_SIZE = QSize(44, 44)
@@ -117,12 +190,17 @@ class ProjectWizardDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("新建 LaTeX 项目")
-        self.resize(640, 720)
+        self.resize(840, 610)
         self.created_project = None
         self._templates = {template.key: template for template in all_templates()}
         self.parent_edit = QLineEdit(str(Path.home()))
         self.name_edit = QLineEdit("LaTeX 项目")
         self.template_combo = DialogComboBox()
+        self.template_list = QListWidget()
+        self.template_list.setObjectName("wizardTemplateList")
+        self.template_list.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.template_list.setFixedHeight(124)
+        self.template_list.setAccessibleName("模板快速列表")
         self.language_combo = DialogComboBox()
         self.language_combo.addItems(["全部语言", *dict.fromkeys(t.language for t in self._templates.values())])
         self.engine_combo = DialogComboBox()
@@ -135,16 +213,18 @@ class ProjectWizardDialog(QDialog):
         self.open_new_window.setChecked(bool(parent and hasattr(parent, "current_tab") and
                                             (parent.current_tab() or getattr(parent, "block_session", None))))
         self.destination = QLabel()
+        self.destination.setObjectName("panelHint")
         self.destination.setTextFormat(Qt.TextFormat.PlainText)
         self.destination.setWordWrap(True)
         self.template_hint = QLabel()
+        self.template_hint.setObjectName("panelHint")
         self.template_hint.setWordWrap(True)
         self.template_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.preview = QTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setTabChangesFocus(True)
         self.preview.setAccessibleName("新项目模板源码预览")
-        self.preview.setMaximumHeight(160)
+        self.preview.setMaximumHeight(140)
         self.source_toggle = QPushButton("查看模板源码")
         self.source_toggle.setCheckable(True)
         self.source_toggle.setAutoDefault(False)
@@ -153,7 +233,7 @@ class ProjectWizardDialog(QDialog):
         self.layout_preview = QLabel("选择模板后查看排版示例")
         self.layout_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.layout_preview.setWordWrap(True)
-        self.layout_preview.setMinimumHeight(180)
+        self.layout_preview.setMinimumHeight(200)
         self.layout_preview.setAccessibleName("模板排版示例（非当前项目编译结果）")
         self.advanced_toggle = QPushButton("高级设置")
         self.advanced_toggle.setCheckable(True)
@@ -169,6 +249,7 @@ class ProjectWizardDialog(QDialog):
         self.parent_edit.textChanged.connect(self._update_destination)
         self.name_edit.textChanged.connect(self._update_destination)
         self.template_combo.currentIndexChanged.connect(self._update_template)
+        self.template_list.currentItemChanged.connect(self._on_template_list_changed)
         self.language_combo.currentIndexChanged.connect(self._filter_templates)
         self.engine_combo.currentIndexChanged.connect(self._update_engine_hint)
         self._update_destination()
@@ -178,14 +259,44 @@ class ProjectWizardDialog(QDialog):
         previous = self.template_combo.currentData()
         language = self.language_combo.currentText()
         self.template_combo.blockSignals(True)
+        self.template_list.blockSignals(True)
         self.template_combo.clear()
+        self.template_list.clear()
         self.template_combo.addItem("请选择要写的内容…", None)
         for template in self._templates.values():
             if language == "全部语言" or template.language == language:
                 self.template_combo.addItem(f"{template.title} · {template.language}", template.key)
+                badge = template_badge(template.key)
+                item = QListWidgetItem(f"{template.title}   [{badge}] · {template.language}")
+                item.setData(Qt.ItemDataRole.UserRole, template.key)
+                item.setToolTip(template.description)
+                self.template_list.addItem(item)
         self.template_combo.setCurrentIndex(max(0, self.template_combo.findData(previous)))
         self.template_combo.blockSignals(False)
+        self.template_list.blockSignals(False)
         self._update_template()
+
+    def _on_template_list_changed(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
+        if current is None:
+            return
+        key = current.data(Qt.ItemDataRole.UserRole)
+        index = self.template_combo.findData(key)
+        if index >= 0 and self.template_combo.currentIndex() != index:
+            self.template_combo.setCurrentIndex(index)
+
+    def _sync_template_list(self, key: str | None) -> None:
+        self.template_list.blockSignals(True)
+        matched = False
+        for row in range(self.template_list.count()):
+            item = self.template_list.item(row)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == key:
+                self.template_list.setCurrentRow(row)
+                matched = True
+                break
+        if not matched:
+            self.template_list.clearSelection()
+            self.template_list.setCurrentRow(-1)
+        self.template_list.blockSignals(False)
 
     def values(self) -> ProjectInitSpec:
         key = str(self.template_combo.currentData())
@@ -216,13 +327,15 @@ class ProjectWizardDialog(QDialog):
 
     def _update_template(self) -> None:
         """Template selection owns source/hash/image work; engine changes do not."""
-        template = self._templates.get(str(self.template_combo.currentData()))
+        current_key = self.template_combo.currentData()
+        self._sync_template_list(str(current_key) if current_key is not None else None)
+        template = self._templates.get(str(current_key))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(template is not None)
         self.layout_preview.clear()
         if template is None:
             self.preview.clear()
             self._update_engine_hint()
-            self.layout_preview.setText("选择模板后查看排版示例")
+            self.layout_preview.setText("在左侧选择一个模板，\n即可预览首页排版样式")
             return
         self.preview.setPlainText(template.text)
         preview_file = asset_path(f"template-previews/{template.key}.png")
@@ -231,7 +344,7 @@ class ProjectWizardDialog(QDialog):
             pixmap = QPixmap(str(preview_file))
             if not pixmap.isNull():
                 ratio = self.devicePixelRatioF()
-                pixmap = pixmap.scaled(round(310 * ratio), round(210 * ratio), Qt.AspectRatioMode.KeepAspectRatio,
+                pixmap = pixmap.scaled(round(290 * ratio), round(220 * ratio), Qt.AspectRatioMode.KeepAspectRatio,
                                       Qt.TransformationMode.SmoothTransformation)
                 pixmap.setDevicePixelRatio(ratio)
                 self.layout_preview.setPixmap(pixmap)
@@ -268,46 +381,84 @@ class ProjectWizardDialog(QDialog):
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         intro = QLabel("选择要写的内容，创建后修改标题，再点击“正式编译”查看 PDF。")
+        intro.setObjectName("panelHint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
+
         body = QWidget()
-        form = QFormLayout(body)
+        columns = QHBoxLayout(body)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(16)
+
+        left = QWidget()
+        form = QFormLayout(left)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("写作语言", self.language_combo)
         form.addRow("我要写", self.template_combo)
-        form.addRow(self.template_hint)
+        form.addRow(self.template_list)
         form.addRow("保存位置", self._folder_row())
         form.addRow("项目名称", self.name_edit)
         form.addRow(self.destination)
         form.addRow(self.open_new_window)
-        form.addRow("首页示例", self.layout_preview)
-        note = QLabel("模板首页的静态示例（非当前项目 PDF），创建后请主动编译。")
-        note.setWordWrap(True)
-        form.addRow(note)
-        form.addRow(self.source_toggle)
-        form.addRow(self.preview)
         form.addRow(self.advanced_toggle)
         self.advanced = QWidget()
         advanced_form = QFormLayout(self.advanced)
         advanced_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        advanced_form.setContentsMargins(0, 0, 0, 0)
+        advanced_form.setContentsMargins(0, 4, 0, 0)
         advanced_form.addRow("编译器", self.engine_combo)
         advanced_form.addRow(self.profile_enabled)
         form.addRow(self.advanced)
         self.advanced.hide()
         self.advanced_toggle.toggled.connect(self.advanced.setVisible)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(8)
+        preview_card = QFrame()
+        preview_card.setObjectName("wizardPreviewCard")
+        card_layout = QVBoxLayout(preview_card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(6)
+        preview_title = QLabel("首页排版示例")
+        preview_title.setObjectName("settingsGroupTitle")
+        note = QLabel("模板首页的静态示例（非当前项目 PDF），创建后请主动编译。")
+        note.setObjectName("panelHint")
+        note.setWordWrap(True)
+        card_layout.addWidget(preview_title)
+        card_layout.addWidget(self.layout_preview, 1)
+        card_layout.addWidget(note)
+        right_layout.addWidget(preview_card)
+        right_layout.addWidget(self.template_hint)
+        right_layout.addWidget(self.source_toggle)
+        right_layout.addWidget(self.preview)
+        right_layout.addStretch()
+
+        columns.addWidget(left, 5)
+        columns.addWidget(right, 4)
+
         scroll = scrollable_panel(body)
         scroll.setObjectName("projectWizardScroll")
         scroll.followReadOnlyText(self.preview)
-        layout.addWidget(scroll)
+        layout.addWidget(scroll, 1)
         layout.addWidget(self.error)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("创建项目")
+        ok_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_button.setText("创建项目")
+        ok_button.setObjectName("primaryButton")
+        ok_button.setStyleSheet(PRIMARY_BUTTON_STATE_STYLE)
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
+        QWidget.setTabOrder(self.language_combo, self.template_combo)
+        QWidget.setTabOrder(self.template_combo, self.parent_edit)
 
     def _folder_row(self) -> QWidget:
         row = QWidget()
@@ -464,19 +615,26 @@ class ReferencesPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
-        layout.addWidget(self.table)
+        self.table.setMinimumHeight(130)
+        self._card_delegate = _ReferenceCardDelegate(self.table)
+        self.table.setItemDelegateForColumn(0, self._card_delegate)
+        self.table.installEventFilter(self)
+        self.table.viewport().installEventFilter(self)
+        layout.addWidget(self.table, 1)
         self.reference_detail = QPlainTextEdit()
         self.reference_detail.setReadOnly(True)
         self.reference_detail.setAccessibleName("所选文献的完整信息")
-        self.reference_detail.setMaximumHeight(110)
+        self.reference_detail.setMaximumHeight(96)
         self.table.itemSelectionChanged.connect(self._show_reference_detail)
         layout.addWidget(self.reference_detail)
 
         self.status_label = QLabel("未加载引用")
         self.status_label.setObjectName("panelHint")
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        self.insert_button = QPushButton("插入 cite")
+        self.insert_button = QPushButton("插入引用")
+        self.insert_button.setToolTip("在当前正文光标处插入 \\cite{...}")
         self.insert_button.setObjectName("primaryButton")
         self.insert_button.setStyleSheet(PRIMARY_BUTTON_STATE_STYLE)
         layout.addWidget(self.insert_button)
@@ -489,6 +647,7 @@ class ReferencesPanel(QWidget):
         QWidget.setTabOrder(self.table, self.insert_button)
         QWidget.setTabOrder(self.insert_button, self.reference_detail)
         QWidget.setTabOrder(self.reference_detail, self.check_button)
+        self._update_table_presentation()
 
         health = QWidget()
         health_layout = QVBoxLayout(health)
@@ -566,6 +725,33 @@ class ReferencesPanel(QWidget):
         self.reference_detail.setPlainText("\n".join(
             f"{label}：{value}" for label, value in zip(("Bib key", "标题", "作者", "年份", "来源"), values)))
 
+    def eventFilter(self, watched, event):
+        if watched in (self.table, self.table.viewport()) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._update_table_presentation()
+        return super().eventFilter(watched, event)
+
+    def _update_table_presentation(self) -> None:
+        width = self.table.viewport().width() if self.table.viewport().width() > 0 else self.table.width()
+        compact = width < 420
+        self._card_delegate.compact = compact
+        self.table.horizontalHeader().setVisible(not compact)
+        for column in range(1, 5):
+            self.table.setColumnHidden(column, compact)
+        if compact:
+            self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            row_height = max(46, self.table.fontMetrics().height() * 2 + 14)
+            self.table.verticalHeader().setDefaultSectionSize(row_height)
+            for row in range(self.table.rowCount()):
+                self.table.setRowHeight(row, row_height)
+        else:
+            self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+            self.table.horizontalHeader().setStretchLastSection(True)
+            row_height = max(28, self.table.fontMetrics().height() + 10)
+            self.table.verticalHeader().setDefaultSectionSize(row_height)
+            for row in range(self.table.rowCount()):
+                self.table.setRowHeight(row, row_height)
+        self.table.viewport().update()
+
     def _filter_references(self, *_args) -> None:
         entries = self._quick_entries if self._project_entries is None else self._project_entries
         rows = matching_references(entries, self.search_edit.text())
@@ -579,6 +765,7 @@ class ReferencesPanel(QWidget):
                 item.setToolTip(value)
                 self.table.setItem(row, column, item)
         self.table.blockSignals(blocked)
+        self._update_table_presentation()
         self.reference_detail.clear()
         self.insert_button.setEnabled(bool(rows))
         if rows:

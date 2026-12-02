@@ -81,7 +81,7 @@ def build_actions(window: "MainWindow") -> None:
     window.save_action.setShortcut(QKeySequence.StandardKey.Save)
     window.save_as_action = QAction(icon("save"), "另存为", window)
     window.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
-    window.export_pdf_action = QAction(icon("save"), "导出 PDF", window)
+    window.export_pdf_action = QAction(icon("file-output"), "导出 PDF", window)
     window.export_pdf_action.setToolTip("结构与源码视图共用导出：选择位置后导出 PDF，以后正式编译成功会自动更新此文件。旧版 Block 工程或源码/报告交付请用‘准备提交’。")
     window.stop_pdf_update_action = QAction("停止自动更新导出 PDF", window)
     window.stop_pdf_update_action.setEnabled(False)
@@ -170,10 +170,21 @@ def build_actions(window: "MainWindow") -> None:
     export_button.setPopupMode(export_button.ToolButtonPopupMode.MenuButtonPopup)
     window.export_pdf_action.setIconText("导出")
     stop_button = toolbar.widgetForAction(window.stop_compile_action)
-    # QAction.isEnabled() is false while the action is invisible. Hiding the
-    # command itself would prevent it becoming stoppable when a build starts.
-    window.stop_compile_action.enabledChanged.connect(stop_button.setVisible)
-    stop_button.hide()
+    # QAction.isEnabled() is false while the action is invisible. Keep the
+    # action enabled-driven while collapsing the idle button width to zero so
+    # it does not leave a disabled placeholder next to Compile.
+    def _sync_stop_button(enabled: bool | None = None) -> None:
+        if stop_button is None:
+            return
+        active = window.stop_compile_action.isEnabled() if enabled is None else bool(enabled)
+        stop_button.setMaximumWidth(16777215 if active else 0)
+        stop_button.setMinimumWidth(0)
+        stop_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if active else Qt.FocusPolicy.NoFocus)
+
+    window.stop_compile_action.enabledChanged.connect(_sync_stop_button)
+    window.stop_compile_action.changed.connect(_sync_stop_button)
+    window._sync_stop_button = _sync_stop_button
+    _sync_stop_button(False)
     compile_button = toolbar.widgetForAction(window.compile_action)
     if compile_button:
         compile_button.setObjectName("primaryAction")
@@ -189,24 +200,34 @@ def build_actions(window: "MainWindow") -> None:
         window.new_action,
         window.open_file_action,
         window.open_folder_action,
-        window.project_profile_action,
-        window.project_checkpoint_action,
-        window.restore_checkpoint_action,
-        window.recovery_drafts_action,
-        window.write_recovery_action,
-        window.migrate_project_action,
-        window.prepare_submission_action,
+    ):
+        file_menu.addAction(action)
+    window.recent_menu = file_menu.addMenu("最近打开")
+    file_menu.addSeparator()
+    for action in (
         window.save_action,
         window.save_as_action,
         window.export_pdf_action,
         window.stop_pdf_update_action,
         window.export_project_action,
         window.reveal_pdf_action,
-        window.new_window_action,
+        window.prepare_submission_action,
     ):
         file_menu.addAction(action)
-    window.recent_menu = file_menu.addMenu("最近打开")
     file_menu.addSeparator()
+    project_manage_menu = file_menu.addMenu("项目管理与恢复")
+    window.project_manage_menu = project_manage_menu
+    for action in (
+        window.project_profile_action,
+        window.project_checkpoint_action,
+        window.restore_checkpoint_action,
+        window.recovery_drafts_action,
+        window.write_recovery_action,
+        window.migrate_project_action,
+    ):
+        project_manage_menu.addAction(action)
+    file_menu.addSeparator()
+    file_menu.addAction(window.new_window_action)
     file_menu.addAction(window.settings_action)
 
     build_menu = window.menuBar().addMenu("编译")

@@ -304,6 +304,7 @@ class PdfPanel(QWidget):
             self.export_pdf_button,
             self.reveal_pdf_button,
         )
+        self._core_widgets = core_widgets
         for widget in core_widgets:
             row.addWidget(widget)
         row.addStretch()
@@ -322,6 +323,12 @@ class PdfPanel(QWidget):
         self._more_button.setMenu(self._build_overflow_menu())
         self._more_button.hide()
         row.addWidget(self._more_button)
+        self._scope_container = QWidget()
+        self._scope_slot = QHBoxLayout(self._scope_container)
+        self._scope_slot.setContentsMargins(4, 0, 0, 0)
+        self._scope_slot.setSpacing(2)
+        self._scope_container.hide()
+        row.addWidget(self._scope_container)
         layout.addWidget(toolbar)
         toolbar.hide()
         self._search_row = QWidget()
@@ -364,7 +371,21 @@ class PdfPanel(QWidget):
     def _update_toolbar_mode(self) -> None:
         if not hasattr(self, "_toolbar"):
             return
-        narrow = self._toolbar.width() < self._PDF_TOOLBAR_NARROW_WIDTH
+        if hasattr(self, "_scope_container"):
+            self._scope_container.setVisible(self._scope_slot.count() > 0)
+        row = self._toolbar.layout()
+        margins = row.contentsMargins() if row is not None else None
+        spacing = row.spacing() if row is not None else 6
+        extra_margin = (margins.left() + margins.right()) if margins is not None else 16
+        core_width = sum(w.sizeHint().width() for w in self._core_widgets)
+        secondary_width = self._secondary_panel.sizeHint().width()
+        scope_width = (
+            self._scope_container.sizeHint().width() + spacing
+            if hasattr(self, "_scope_container") and self._scope_slot.count() > 0
+            else 0
+        )
+        needed = extra_margin + core_width + secondary_width + scope_width + spacing * (len(self._core_widgets) + 1)
+        narrow = self._toolbar.width() < max(self._PDF_TOOLBAR_NARROW_WIDTH, needed)
         self._secondary_panel.setVisible(not narrow)
         self._more_button.setVisible(narrow)
 
@@ -524,6 +545,15 @@ class PdfPanel(QWidget):
         if self._document is not None:
             self._update_page_controls()
 
+    def _should_show_freshness_banner(self) -> bool:
+        if not self._has_pages:
+            return False
+        severity = self.freshness_label.property("severity")
+        text = self.freshness_label.text()
+        if severity == "success" and "快速预览" not in text:
+            return False
+        return True
+
     def set_freshness(self, text: str, severity: str) -> None:
         # Compilation freshness is not a successful viewer load. Reuse the
         # existing load-error indication, without render polling or extra work.
@@ -532,7 +562,7 @@ class PdfPanel(QWidget):
             severity = "warning"
         self.freshness_label.setText(text)
         set_dynamic_property(self.freshness_label, "severity", severity)
-        self.freshness_label.setVisible(self._has_pages)
+        self.freshness_label.setVisible(self._should_show_freshness_banner())
         if not self._has_pages and hasattr(self, "_empty_hint"):
             self._empty_hint.setText("先编译一次，即可在这里查看排版结果。" if text == "尚未编译" else text)
 
@@ -779,7 +809,7 @@ class PdfPanel(QWidget):
         self.page_count_label.setText(f"/ {count}" if count else "")
         has_pages = count > 0
         self._toolbar.setVisible(has_pages)
-        self.freshness_label.setVisible(has_pages)
+        self.freshness_label.setVisible(self._should_show_freshness_banner())
         if not has_pages:
             self._search_row.hide()
         if self._has_pages != has_pages:

@@ -3529,3 +3529,152 @@ class ToolboxPageSelectionTests(TestCase):
         QTest.keyClick(nav.more, Qt.Key.Key_Down)
         self.assertEqual(nav.currentIndex(), 4)
         self.assertEqual(nav.more.currentData(), 4)
+
+
+class UiPolishRegressionTests(TestCase):
+    def test_structure_tab_close_button_and_vector_arrows_in_stylesheet(self) -> None:
+        from app.gui.theme import SCALE_TIERS, UiMetrics, TypographyMetrics, stylesheet
+        qss = stylesheet(UiMetrics(1.0), TypographyMetrics(1.0))
+        self.assertIn("QWidget#sourceStructurePage QTabBar::close-button", qss)
+        self.assertIn("chevron-down-muted.svg", qss)
+        self.assertIn("chevron-up-muted.svg", qss)
+        self.assertIn('QComboBox#informationMore[active="true"]', qss)
+        self.assertIn('QWidget#wordStat[primary="true"]', qss)
+        for scale in SCALE_TIERS:
+            rendered = stylesheet(UiMetrics(scale), TypographyMetrics(scale))
+            self.assertIn("QWidget#sourceStructurePage QTabBar::close-button", rendered)
+
+    def test_information_more_active_property_tracks_overflow_selection(self) -> None:
+        from app.gui.toolbox_navigation import ToolboxNavigation
+        from PySide6.QtWidgets import QWidget
+        _app()
+        nav = ToolboxNavigation()
+        self.addCleanup(nav.deleteLater)
+        self.addCleanup(nav.close)
+        for name in ("文件", "大纲", "搜索", "资源", "历史", "引用", "标签", "日志"):
+            nav.addTab(QWidget(), name, "history")
+        nav.finish()
+        self.assertEqual(nav.more.property("active"), "false")
+        nav.setCurrentIndex(5)
+        self.assertEqual(nav.more.property("active"), "true")
+        nav.setCurrentIndex(0)
+        self.assertEqual(nav.more.property("active"), "false")
+
+    def test_idle_stop_button_collapses_and_expands_on_enable(self) -> None:
+        from tests.test_gui_editor import isolated_settings
+        application = _app()
+        window = MainWindow(settings_store=isolated_settings())
+        self.addCleanup(window.close)
+        window.auto_compile_action.setChecked(False)
+        window.new_document()
+        window.show()
+        for _ in range(5):
+            application.processEvents()
+        toolbar = window.findChild(QToolBar, "mainToolbar")
+        self.assertIsNotNone(toolbar)
+        stop_btn = toolbar.widgetForAction(window.stop_compile_action)
+        self.assertIsNotNone(stop_btn)
+        self.assertEqual(stop_btn.maximumWidth(), 0)
+        window.stop_compile_action.setEnabled(True)
+        self.assertGreater(stop_btn.maximumWidth(), 0)
+        window.stop_compile_action.setEnabled(False)
+        self.assertEqual(stop_btn.maximumWidth(), 0)
+        for tab in window.tabs.values():
+            window.documents.cancel_save_timer(tab)
+            tab.modified = tab.dirty = False
+
+    def test_structure_breadcrumb_emits_clickable_ancestor_offset(self) -> None:
+        from PySide6.QtCore import QPoint
+        from app.gui.structure_view import StructureBreadcrumb
+        application = _app()
+        crumb = StructureBreadcrumb()
+        self.addCleanup(crumb.deleteLater)
+        crumb.resize(480, 32)
+        crumb.set_path(["main.tex", "研究背景", "理论公式", "公式"], [None, 42, 98, None])
+        crumb.show()
+        application.processEvents()
+        crumb.grab()  # Populate cached chip hit rectangles.
+        clicked: list[int] = []
+        crumb.sectionClicked.connect(clicked.append)
+        self.assertEqual(len(crumb._chip_rects), 4)
+        for index in (0, 1, 2, 3):
+            rect, target = crumb._chip_rects[index]
+            center = QPoint(int(rect.center().x()), int(rect.center().y()))
+            QTest.mouseClick(crumb, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+        self.assertEqual(clicked, [42, 98])
+
+    def test_settings_dialog_localizes_ocr_status_and_buttons(self) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox
+        from app.gui.settings_dialog import SettingsDialog
+        from tests.test_gui_editor import isolated_settings
+        _app()
+        prefs = isolated_settings().load_preferences()
+        with patch("app.optional_tools.pix2tex.manager.OcrManager.status", return_value="NOT_INSTALLED"):
+            dialog = SettingsDialog(prefs)
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("未安装", dialog.ocr_status.text())
+        self.assertNotIn("NOT_INSTALLED", dialog.ocr_status.text())
+        button_box = dialog.findChild(QDialogButtonBox)
+        self.assertIsNotNone(button_box)
+        ok_btn = button_box.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_btn = button_box.button(QDialogButtonBox.StandardButton.Cancel)
+        self.assertEqual(ok_btn.text(), "保存设置")
+        self.assertEqual(ok_btn.objectName(), "primaryButton")
+        self.assertEqual(cancel_btn.text(), "取消")
+
+    def test_project_wizard_template_list_syncs_bidirectionally(self) -> None:
+        from app.gui.project_panels import ProjectWizardDialog
+        _app()
+        dialog = ProjectWizardDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.template_list.focusPolicy(), Qt.FocusPolicy.ClickFocus)
+        self.assertGreater(dialog.template_list.count(), 0)
+        dialog.template_list.setCurrentRow(1)
+        chosen_key = dialog.template_list.item(1).data(Qt.ItemDataRole.UserRole)
+        self.assertEqual(dialog.template_combo.currentData(), chosen_key)
+        self.assertIn("[", dialog.template_list.item(1).text())
+        blank_idx = dialog.template_combo.findData("blank_article")
+        dialog.template_combo.setCurrentIndex(blank_idx)
+        current = dialog.template_list.currentItem()
+        self.assertIsNotNone(current)
+        self.assertEqual(current.data(Qt.ItemDataRole.UserRole), "blank_article")
+
+    def test_narrow_references_panel_switches_to_card_mode(self) -> None:
+        from app.gui.project_panels import ReferencesPanel
+        application = _app()
+        panel = ReferencesPanel()
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.close)
+        bib = "@article{Kidd2002,\n  author={Kidd, R.},\n  title={Pendulum Period},\n  year={2002}\n}\n"
+        panel.set_references(["Kidd2002"], [], bib_text=bib)
+        self.assertEqual(panel.insert_button.text(), "插入引用")
+        panel.resize(260, 420)
+        panel.show()
+        application.processEvents()
+        self.assertTrue(panel._card_delegate.compact)
+        self.assertEqual(panel.table.columnCount(), 5)
+        self.assertTrue(panel.table.isColumnHidden(1))
+        self.assertTrue(panel.table.horizontalHeader().isHidden())
+        self.assertEqual(panel.table.item(0, 0).text(), "Kidd2002")
+        panel.resize(560, 420)
+        application.processEvents()
+        self.assertFalse(panel._card_delegate.compact)
+        self.assertFalse(panel.table.isColumnHidden(1))
+
+    def test_history_diff_dialog_renders_structured_hunks_and_highlights(self) -> None:
+        from app.core.history import history_difference, structured_history_difference
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        _app()
+        before = "Old line\nShared\n"
+        after = "New line\nShared\n"
+        diff_str = history_difference(before, after)
+        structured = structured_history_difference(before, after)
+        dialog = HistoryDiffDialog("main.tex", "2026-12-02 01:00:00", diff_str, structured=structured)
+        self.addCleanup(dialog.deleteLater)
+        text = dialog.diff_view.toPlainText()
+        self.assertIn("行附近有改动", text)
+        self.assertIn("-Old line", text)
+        self.assertIn("+New line", text)
+        self.assertIn("1 行删减", dialog.summary_label.text())
+        self.assertIn("1 行新增", dialog.summary_label.text())
+        self.assertGreaterEqual(len(dialog.diff_view.extraSelections()), 3)

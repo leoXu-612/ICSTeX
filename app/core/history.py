@@ -367,3 +367,48 @@ def history_difference(before: str, after: str) -> str:
     for line in unified_diff(old_lines, new_lines, fromfile='history', tofile='current'):
         output.append(line if line.endswith('\n') else line + '\n\\ No newline at end of file\n')
     return ''.join(output)
+
+
+_DIFF_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+@dataclass(frozen=True)
+class HistoryDiffLine:
+    kind: str  # hunk, context, removed, or added
+    old_line: int | None
+    new_line: int | None
+    text: str
+
+
+def format_diff_hunk_title(old_start: int, old_count: int, new_start: int, new_count: int) -> str:
+    """Use current line numbers, or history line numbers for a pure deletion."""
+    start, count = (new_start, new_count) if new_count else (old_start, old_count)
+    start = max(1, start)
+    span = f"{start}–{start + count - 1}" if count > 1 else str(start)
+    return f"第 {span} 行附近有改动"
+
+
+def structured_history_difference(before: str, after: str) -> tuple[HistoryDiffLine, ...]:
+    """Add display coordinates to the existing bounded history preview."""
+    # Skip the two file headers by position: source lines can look identical.
+    lines = history_difference(before, after).splitlines()[2:]
+    result = []
+    old_line = new_line = 0
+    for line in lines:
+        if match := _DIFF_HUNK.fullmatch(line):
+            old_start, old_count, new_start, new_count = match.groups(default="1")
+            old_line, new_line = int(old_start), int(new_start)
+            title = format_diff_hunk_title(old_line, int(old_count), new_line, int(new_count))
+            result.append(HistoryDiffLine("hunk", None, None, title))
+        elif line.startswith(" "):
+            result.append(HistoryDiffLine("context", old_line, new_line, line[1:]))
+            old_line += 1
+            new_line += 1
+        elif line.startswith("-"):
+            result.append(HistoryDiffLine("removed", old_line, None, line[1:]))
+            old_line += 1
+        elif line.startswith("+"):
+            result.append(HistoryDiffLine("added", None, new_line, line[1:]))
+            new_line += 1
+        # The unprefixed missing-newline annotation consumes no source line.
+    return tuple(result)

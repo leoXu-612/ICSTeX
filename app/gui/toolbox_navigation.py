@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.gui.icons import icon
+from app.gui.main_window_support import set_dynamic_property
 from app.gui.theme import COLOR_ACCENT, COLOR_TEXT_MUTED
 
 
@@ -70,7 +71,7 @@ class ToolboxNavigation(QWidget):
         self.more.setAccessibleName("更多项目信息")
         self.more.setPlaceholderText("更多")
         self.more.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.more.setMinimumContentsLength(2)
+        self.more.setMinimumContentsLength(3)
         self.more.currentIndexChanged.connect(self._choose_more_page)
 
     def _choose_more_page(self, index):
@@ -211,6 +212,7 @@ class ToolboxNavigation(QWidget):
         blocked = self.more.blockSignals(True)
         self.more.setCurrentIndex(self.more.findData(index))
         self.more.blockSignals(blocked)
+        set_dynamic_property(self.more, "active", "true" if index not in (0, 1, 3) else "false")
         for position, button in enumerate(self._buttons):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus if position == index else Qt.FocusPolicy.ClickFocus)
         self.more.setFocusPolicy(Qt.FocusPolicy.StrongFocus if index not in (0, 1, 3)

@@ -906,6 +906,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "workspace"):
             self.workspace.toolbar.hide()
             self.workspace.bar.setVisible(has_documents or not source_active)
+        status_visible = has_documents or not source_active
+        self.status_engine_label.setVisible(status_visible)
+        self.compile_time_label.setVisible(status_visible)
+        self.status_auto_label.setVisible(source_active)
         for action in (
             self.save_action,
             self.save_as_action,

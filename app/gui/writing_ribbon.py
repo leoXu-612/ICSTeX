@@ -1,7 +1,9 @@
 """Rehouse existing writing controls in a compact, horizontal task ribbon."""
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtWidgets import (QHBoxLayout, QMenu, QScrollArea, QTabBar, QTabWidget,
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QMenu, QScrollArea, QTabBar, QTabWidget,
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
+
+from app.gui.icons import icon
 
 
 class _CommandTabBar(QTabBar):
@@ -38,18 +40,29 @@ class WritingRibbon(QToolBar):
         self.tabs.addTab(self._scroll(format_page), "写作")
         insertion = QWidget()
         row = QHBoxLayout(insertion)
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(0, 0, 8, 0)
+        row.setSpacing(4)
         row.addWidget(window.insert_panel)
+        divider = QFrame(insertion)
+        divider.setObjectName("ribbonDivider")
+        divider.setFrameShape(QFrame.Shape.NoFrame)
+        divider.setFixedHeight(28)
+        row.addWidget(divider)
         # Templates are a secondary operation, not another permanent task tab.
         self.template_popup = self._popup(window, window.templates_panel)
         templates = QToolButton(insertion)
         templates.setText("模板")
+        templates.setIcon(icon("layout-template", size=15))
+        templates.setIconSize(QSize(15, 15))
+        templates.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        templates.setToolTip("打开文档模板管理：新建、导入、导出或保存当前为模板")
         templates.clicked.connect(lambda: self._show_popup(self.template_popup, templates))
         row.addWidget(templates)
+        row.addStretch(1)
         self.tabs.addTab(self._scroll(insertion), "插入")
         references = self._actions_page()
-        for title, index in (("文献与引用", 5), ("标签与交叉引用", 6)):
-            action = references.addAction(title)
+        for title, icon_name, index in (("文献与引用", "book-open", 5), ("标签与交叉引用", "tag", 6)):
+            action = references.addAction(icon(icon_name, size=15), title)
             action.triggered.connect(lambda _checked=False, index=index: self.show_information(window, index))
         self.tabs.addTab(references, "引用")
         checks = self._actions_page()
@@ -67,6 +80,8 @@ class WritingRibbon(QToolBar):
         window.removeToolBar(window.main_toolbar)
         self.tabs.setCornerWidget(window.main_toolbar, Qt.Corner.TopRightCorner)
         window.main_toolbar.show()
+        if hasattr(window, "_sync_stop_button"):
+            window._sync_stop_button()
         export_menu = window.main_toolbar.widgetForAction(window.export_pdf_action).menu()
         export_menu.addSeparator()
         self.export_popup = self._popup(window, window.pdf_panel.export_status)
@@ -128,11 +143,14 @@ class WritingRibbon(QToolBar):
             QTimer.singleShot(0, self, self._fit_page)
 
     def _fit_page(self, *_):
-        """Size only the active row, not every hidden panel's largest hint."""
+        """Size the active row with a steady single-row baseline to avoid tab jitter."""
         self._fit_pending = False
         page = self.tabs.currentWidget()
         content = page.widget() if isinstance(page, QScrollArea) else page
-        height = content.minimumSizeHint().height()
+        manager = getattr(QApplication.instance(), "ui_scale_manager", None)
+        scale = manager.scale if manager is not None else 1.0
+        min_row = round(36 * scale)
+        height = max(min_row, content.minimumSizeHint().height())
         if content.hasHeightForWidth():
             height = max(height, content.heightForWidth(max(100, self.tabs.width() - 8)))
         scroll = (page.horizontalScrollBar().sizeHint().height()

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QKeySequence, QTextCursor
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QLabel, QLineEdit,
+from PySide6.QtCore import QObject, QRectF, QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextCursor
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QFrame, QLabel, QLineEdit,
                               QMenu, QPushButton, QSizePolicy, QToolBar, QToolButton, QWidget)
 from shiboken6 import isValid
 
@@ -16,8 +16,23 @@ from app.core.text_formatting import (
     local_format_edit, format_scope_range,
 )
 from app.core.text_positions import python_index_from_utf16, utf16_length
-from app.gui.theme import ui_font
+from app.gui.main_window_support import set_dynamic_property
+from app.gui.theme import COLOR_BORDER, COLOR_TEXT, ui_font
 from app.gui.responsive.helpers import ButtonFlowLayout
+
+
+def _color_swatch_icon(color_hex: str) -> QIcon:
+    pixmap = QPixmap(14, 14)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    rect = QRectF(1.5, 1.5, 11.0, 11.0)
+    fill = QColor(color_hex) if color_hex and QColor(color_hex).isValid() else QColor(COLOR_TEXT)
+    painter.setPen(QPen(QColor(COLOR_BORDER), 1.0))
+    painter.setBrush(fill)
+    painter.drawRoundedRect(rect, 3.0, 3.0)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class TextFormattingController(QObject):
@@ -27,9 +42,14 @@ class TextFormattingController(QObject):
         self.actions = {}
         self.scope_bar = QWidget()
         row = ButtonFlowLayout(self.scope_bar)
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(0, 2, 0, 2)
         row.setSpacing(6)
-        row.addWidget(QLabel("范围"))
+        self._format_divider = QFrame(self.scope_bar)
+        self._format_divider.setObjectName("ribbonDivider")
+        self._format_divider.setFrameShape(QFrame.Shape.NoFrame)
+        self._format_divider.setFixedHeight(28)
+        scope_label = QLabel("局部范围")
+        scope_label.setObjectName("toolbarGroupLabel")
         self.scope = QComboBox()
         for label, value in (("选中文字", "selection"), ("当前段落", "paragraph"), ("当前块", "block")):
             self.scope.addItem(label, value)
@@ -46,20 +66,33 @@ class TextFormattingController(QObject):
         self.color_value.setPlaceholderText("继承颜色 / #RRGGBB")
         self.color_value.setAccessibleName("局部颜色")
         self.color_value.setMaximumWidth(170)
-        self.pick_block_color = QPushButton("颜色…")
+        self.pick_block_color = QPushButton("颜色")
+        self.pick_block_color.setObjectName("formatScopeAction")
+        self.pick_block_color.setAccessibleName("选择局部颜色")
+        self.pick_block_color.setIcon(_color_swatch_icon(""))
+        self.pick_block_color.setIconSize(QSize(14, 14))
+        self.pick_block_color.setToolTip("选择局部格式文字颜色（选择后点击“应用格式”生效）")
         self.pick_block_color.clicked.connect(self.choose_block_color)
         self.apply_block_button = QPushButton("应用格式")
+        self.apply_block_button.setObjectName("applyFormatButton")
+        self.apply_block_button.setToolTip("将左侧字体、字号和颜色一次性应用到所选范围；可一次撤销。")
         self.apply_block_button.clicked.connect(self.apply_block)
         self.remove_block_button = QPushButton("移除格式", self.scope_bar)
         self.remove_block_button.clicked.connect(lambda: self.apply_block(remove=True))
         self.range_button = QPushButton("调整范围")
+        self.range_button.setObjectName("formatScopeAction")
         self.range_button.clicked.connect(self.select_scope)
         self.range_button.setToolTip("在源码中显示范围；可重新选取，再点击应用格式。不会修改内容。")
         self.color_value.hide()  # Value retained for the single color picker, not a second input.
+        row.addWidget(self._format_divider)
+        row.addWidget(scope_label)
         for control in (self.scope, self.font_choice, self.size_choice, self.pick_block_color,
                         self.apply_block_button, self.range_button):
             row.addWidget(control)
         self.remove_block_button.hide()
+        self.font_choice.currentIndexChanged.connect(lambda _idx: self._set_apply_pending(True))
+        self.size_choice.currentIndexChanged.connect(lambda _idx: self._set_apply_pending(True))
+        self.color_value.textChanged.connect(self._sync_color_swatch)
         self.bar = QToolBar("文字格式", window)
         self.bar.setObjectName("textFormatBar")
         self.bar.layout().setContentsMargins(0, 0, 0, 0)
@@ -252,6 +285,19 @@ class TextFormattingController(QObject):
         combo.setFocus()
         combo.showPopup()
 
+    def _set_apply_pending(self, pending: bool) -> None:
+        set_dynamic_property(self.apply_block_button, "pending", "true" if pending else "false")
+
+    def _sync_color_swatch(self, text: str) -> None:
+        cleaned = text.strip()
+        self.pick_block_color.setIcon(_color_swatch_icon(cleaned))
+        if cleaned:
+            self.pick_block_color.setText("颜色")
+            self.pick_block_color.setToolTip(f"已选局部颜色：{cleaned.upper()}（点击“应用格式”生效）")
+        else:
+            self.pick_block_color.setText("颜色")
+            self.pick_block_color.setToolTip("选择局部格式文字颜色（选择后点击“应用格式”生效）")
+
     def choose_block_color(self):
         target = self._target()
         if target is None:
@@ -263,17 +309,19 @@ class TextFormattingController(QObject):
         if (color.isValid() and isValid(self.color_value) and isValid(editor)
                 and self._target() == target and editor.source_revision == revision):
             self.color_value.setText(color.name())
-            self.pick_block_color.setText(color.name().upper())
+            self._set_apply_pending(True)
 
     def load_block(self, block):
         tab = self.window.current_tab()
         model = read_format_block(tab.editor.toPlainText(), block.start, block.end) if tab else None
         if model is None:
             return
-        self.font_choice.setCurrentIndex(self.font_choice.findData(model.font))
-        self.size_choice.setCurrentIndex(self.size_choice.findData(model.size))
+        with QSignalBlocker(self.font_choice), QSignalBlocker(self.size_choice):
+            self.font_choice.setCurrentIndex(self.font_choice.findData(model.font))
+            self.size_choice.setCurrentIndex(self.size_choice.findData(model.size))
         self.color_value.setText("#" + model.color if model.color else "")
         self.scope.setCurrentIndex(self.scope.findData("block"))
+        self._set_apply_pending(False)
         self.ribbon.tabs.setCurrentIndex(0)
         self.update_range_hint()
 
@@ -317,6 +365,7 @@ class TextFormattingController(QObject):
             tab.editor.setTextCursor(selected)
             if local:
                 self.window.structure.leave_local_editor()
+            self._set_apply_pending(False)
             self.window.statusBar().showMessage("已移除局部格式，内容保留。" if remove else
                 "局部格式已应用；结构视图中可再次编辑。选取块内部分文字再应用可缩小范围。", 6000)
         except ValueError as exc:

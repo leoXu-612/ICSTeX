@@ -16,7 +16,7 @@ import re
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor, QFont, QFontMetricsF, QInputMethodEvent, QKeyEvent, QKeySequence,
-    QPainter, QPen, QTextCharFormat, QTextLayout,
+    QPainter, QPainterPath, QPen, QTextCharFormat, QTextLayout,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -1313,13 +1313,13 @@ class MathEditorWidget(QWidget):
             return box
         if isinstance(node, Sqrt):
             rad = self._measure(node.radicand, fm, small_fm, big_fm)
-            radical = fm.horizontalAdvance("√") * 1.25 + 3.0
-            over = 5.0
-            width = radical + rad.w + 4
-            height = rad.h + over + 2
-            baseline = rad.baseline + over + 1
+            radical = max(16.0, fm.horizontalAdvance("√") * 1.35 + 4.0)
+            over = 7.0
+            width = radical + rad.w + 5.0
+            height = rad.h + over + 2.0
+            baseline = rad.baseline + over + 1.0
             box = Box("sqrt", width, height, baseline, node=node)
-            box.children = [(rad, radical, over + 1)]
+            box.children = [(rad, radical, over + 1.0)]
             return box
         if isinstance(node, Script):
             base = self._measure(node.base, fm, small_fm, big_fm)
@@ -1421,13 +1421,30 @@ class MathEditorWidget(QWidget):
             rule_y = box.y + box.baseline
             painter.drawLine(QPointF(box.x, rule_y), QPointF(box.x + box.w, rule_y))
         elif box.kind == "sqrt":
-            painter.setFont(font)
-            painter.setPen(QPen(_TEXT))
-            painter.drawText(QPointF(box.x, box.y + box.baseline), "√")
-            painter.drawLine(
-                QPointF(box.x + box.children[0][1] - 1, box.y + 1),
-                QPointF(box.x + box.w, box.y + 1),
+            radical_x = box.x + box.children[0][1] - 2.0
+            top_y = box.y + 2.0
+            bottom_y = box.y + box.h - 2.0
+            mid_y = top_y + (bottom_y - top_y) * 0.56
+            hook_x = box.x + 1.5
+            dip_x = box.x + max(5.0, (radical_x - box.x) * 0.48)
+            path = QPainterPath(QPointF(hook_x, mid_y + 1.5))
+            path.lineTo(QPointF(hook_x + 3.0, mid_y - 0.5))
+            path.lineTo(QPointF(dip_x, bottom_y))
+            path.lineTo(QPointF(radical_x, top_y))
+            path.lineTo(QPointF(box.x + box.w - 1.0, top_y))
+            painter.save()
+            painter.setPen(
+                QPen(
+                    _TEXT,
+                    1.5,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
             )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            painter.restore()
         elif box.kind == "fence":
             metrics = QFontMetricsF(font)
             left, right = self._fence_symbols(box.node)

@@ -47,6 +47,7 @@ from app.core.latex_insertions import (
     table_snippet,
 )
 from app.core.table_clipboard import parse_grid
+from app.gui.icons import icon
 from app.gui.table_grid import TableGrid
 from app.gui.table_options import TableOptions
 from app.gui.theme import PRIMARY_BUTTON_STATE_STYLE
@@ -67,24 +68,31 @@ class InsertPanel(QWidget):
         super().__init__()
         self.setObjectName("insertPanel")
         layout = QHBoxLayout(self) if horizontal else QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
+        if horizontal:
+            layout.setContentsMargins(8, 2, 4, 2)
+            layout.setSpacing(4)
+        else:
+            layout.setContentsMargins(8, 8, 8, 8)
+            layout.setSpacing(8)
 
         tools = [
-            ("插入图片", self.figureRequested),
-            ("图片布局", self.sideBySideFigureRequested),
-            ("插入表格", self.tableRequested),
-            ("超链接", self.hyperlinkRequested),
-            ("公式", self.equationRequested),
-            ("列表", self.listRequested),
-            ("章节标题", self.sectionRequested),
-            ("引用块", self.quoteRequested),
+            ("插入图片", self.figureRequested, "image"),
+            ("图片布局", self.sideBySideFigureRequested, "panels-top-left"),
+            ("插入表格", self.tableRequested, "layout-template"),
+            ("超链接", self.hyperlinkRequested, "info"),
+            ("公式", self.equationRequested, "calculator"),
+            ("列表", self.listRequested, "list-tree"),
+            ("章节标题", self.sectionRequested, "book-open"),
+            ("引用块", self.quoteRequested, "tag"),
         ]
-        for label, signal in tools:
-            button = _tool_button(label)
+        for label, signal, icon_name in tools:
+            button = _tool_button(label, compact=horizontal)
+            if horizontal:
+                button.setIcon(icon(icon_name, size=15))
             button.clicked.connect(signal.emit)
             layout.addWidget(button)
-        layout.addStretch()
+        if not horizontal:
+            layout.addStretch()
 
 
 class TemplatesPanel(QWidget):
@@ -695,10 +703,11 @@ def scrollable_panel(widget: QWidget) -> QScrollArea:
     return area
 
 
-def _tool_button(text: str) -> QPushButton:
+def _tool_button(text: str, *, compact: bool = False) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName("toolCard")
-    button.setMinimumHeight(34)
+    if not compact:
+        button.setMinimumHeight(34)
     return button
 
 

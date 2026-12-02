@@ -71,6 +71,23 @@ class Structure:
         return min(matches, key=lambda block: block.end - block.start) if matches else None
 
 
+def breadcrumb_ancestry(snapshot: Structure, offset: int) -> tuple[tuple[str, int], ...]:
+    """Return the section path to the smallest enclosing block in source order."""
+    def matches(blocks, ancestors):
+        for block in blocks:
+            if not block.start <= offset < block.end:
+                continue
+            path = ancestors
+            if block.kind == "section":
+                title = block.title.replace("\n", " ").strip() or "未命名章节"
+                path += ((title, block.start),)
+            yield block.end - block.start, path
+            yield from matches(block.children, path)
+
+    _, path = min(matches(snapshot.blocks, ()), key=lambda match: match[0], default=(0, ()))
+    return path
+
+
 @dataclass(frozen=True)
 class SourceEdit:
     start: int

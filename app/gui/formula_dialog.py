@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtGui import QKeySequence, QShortcut
+from app.core.text_formatting import BRACKET_SHORTCUTS
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -125,21 +126,28 @@ class FormulaDialog(QDialog):
         self.mode_combo.setCurrentIndex(seed_index)
 
         self.status_label = QLabel()
+        self.status_label.setObjectName("panelHint")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         self.plan_label = QLabel()
+        self.plan_label.setObjectName("panelHint")
         self.plan_label.setWordWrap(True)
         self.plan_label.setTextFormat(Qt.TextFormat.PlainText)
         self.target_error_label = QLabel()
         self.target_error_label.setWordWrap(True)
         self.target_error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.target_error_label.hide()
+        self.preview_label = QLabel("LaTeX 预览（确认后写入，最终效果以本地编译为准）")
+        self.preview_label.setObjectName("panelHint")
         self.preview_edit = QPlainTextEdit()
         self.preview_edit.setReadOnly(True)
         self.preview_edit.setTabChangesFocus(True)
         self.preview_edit.setAccessibleName("将应用的 LaTeX")
-        self.preview_edit.setFixedHeight(68)
-        self.preview_edit.setStyleSheet(self.source_edit.styleSheet())
+        self.preview_edit.setFixedHeight(64)
+        self.preview_edit.setStyleSheet(
+            "font-family: 'SF Mono', Menlo, monospace; font-size: 13px; padding: 6px 8px; "
+            "background: #f5f5f2; color: #545955; border: 1px solid #e4e4df; border-radius: 6px;"
+        )
 
         frame = QVBoxLayout(self)
         self.scroller = QScrollArea()
@@ -148,9 +156,9 @@ class FormulaDialog(QDialog):
         self.scroller.setWidget(body)
         frame.addWidget(self.scroller, 1)
         layout = QVBoxLayout(body)
-        layout.addWidget(
-            QLabel("可视化编辑数学公式；LaTeX 源码是唯一真值，取消不会修改文档。")
-        )
+        intro_label = QLabel("可视化编辑数学公式；LaTeX 源码是唯一真值，取消不会修改文档。")
+        intro_label.setObjectName("panelHint")
+        layout.addWidget(intro_label)
 
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("公式模式："))
@@ -168,15 +176,22 @@ class FormulaDialog(QDialog):
         layout.addLayout(mode_row)
         layout.addWidget(self.editor_stack, stretch=1)
         self.navigation_hint = QLabel()
+        self.navigation_hint.setObjectName("panelHint")
         self.navigation_hint.setWordWrap(True)
         layout.addWidget(self.navigation_hint)
 
         self.keyboard = MathKeyboard()
         self.keyboard.actionRequested.connect(self._on_keyboard_action)
+        self._bracket_shortcuts = []
+        for kind, sequence in BRACKET_SHORTCUTS.items():
+            shortcut = QShortcut(QKeySequence(sequence), self.visual_edit)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(lambda kind=kind: self._on_keyboard_action("structure:" + kind))
+            self._bracket_shortcuts.append(shortcut)
         layout.addWidget(self.keyboard)
 
         layout.addWidget(self.status_label)
-        layout.addWidget(QLabel("LaTeX 预览（确认后写入，最终效果以本地编译为准）"))
+        layout.addWidget(self.preview_label)
         layout.addWidget(self.preview_edit)
         layout.addWidget(self.plan_label)
         layout.addWidget(self.target_error_label)
@@ -525,6 +540,11 @@ class FormulaDialog(QDialog):
 
         draft = self.current_draft()
         source_mode = self.source_mode_check.isChecked()
+        self.preview_label.setText(
+            "将写入文档的 LaTeX（源码模式已同步）" if source_mode
+            else "LaTeX 预览（确认后写入，最终效果以本地编译为准）"
+        )
+        self.preview_edit.setFixedHeight(44 if source_mode else 64)
         self.undo_button.setEnabled(self.source_edit.document().isUndoAvailable() if source_mode else self.visual_edit.can_undo)
         self.redo_button.setEnabled(self.source_edit.document().isRedoAvailable() if source_mode else self.visual_edit.can_redo)
         plan = self.build_plan() if draft is not None else None

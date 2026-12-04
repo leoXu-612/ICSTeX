@@ -805,6 +805,35 @@ class WritingWorkspaceLayoutTests(TestCase):
         self.application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.application.ui_scale_manager.apply_scale(self.previous_scale)
 
+    def test_text_format_bar_reuses_actions_and_overflows_in_small_writing_area(self):
+        self.window.new_document()
+        bar = self.window.formatting.bar
+        editor = self.window.current_tab().editor
+        actions = self.window.formatting.actions
+        for scale in (1.0, 1.5):
+            self.window.set_ui_scale(scale)
+            self.window.resize(1080, 720)
+            self.settle()
+            self.assertTrue(bar.isVisible())
+            self.assertLessEqual(bar.width(), bar.parentWidget().width())
+            self.assertGreater(editor.height(), 160)
+            for name in ("bold", "italic", "underline"):
+                self.assertIs(bar.widgetForAction(actions[name]).defaultAction(), actions[name])
+                self.assertIn(actions[name], editor.actions())
+            self.assertIn(actions["color"], editor.actions())
+            self.assertIsNone(bar.widgetForAction(actions["color"]))  # One explicit color picker.
+            scroll = self.window.formatting.ribbon.tabs.widget(0)
+            button = bar.widgetForAction(actions["bold"])
+            scroll.ensureWidgetVisible(button)
+            self.settle()
+            self.assertTrue(button.visibleRegion().contains(button.rect()))
+            scroll.ensureWidgetVisible(self.window.formatting.apply_block_button)
+            self.settle()
+            self.assertTrue(self.window.formatting.apply_block_button.visibleRegion().contains(
+                self.window.formatting.apply_block_button.rect()))
+        self.assertEqual(len({action.shortcut().toString() for action in actions.values() if not action.shortcut().isEmpty()}),
+                         sum(not action.shortcut().isEmpty() for action in actions.values()))
+
     def test_welcome_uses_main_workspace_without_empty_pdf_console_or_header(self):
         self.settle()
         self.assertTrue(self.window.welcome_page.isVisible())
@@ -818,11 +847,9 @@ class WritingWorkspaceLayoutTests(TestCase):
         toolbar = self.window.findChild(QToolBar, "mainToolbar")
         self.assertEqual([label.text() for label in toolbar.findChildren(QLabel, "toolbarGroupLabel")],
                          [])
-        self.assertGreaterEqual(sum(action.isSeparator() for action in toolbar.actions()), 2)
         actions = toolbar.actions()
-        expected = (self.window.new_project_action, self.window.open_file_action, self.window.save_action,
-                    self.window.compile_action, self.window.stop_compile_action, self.window.export_pdf_action,
-                    self.window.sync_pdf_action, self.window.toolbox_action, self.window.console_action)
+        expected = (self.window.save_action, self.window.compile_action,
+                    self.window.stop_compile_action, self.window.export_pdf_action)
         positions = [actions.index(action) for action in expected]
         self.assertEqual(positions, sorted(positions))
         for action in expected:
@@ -834,7 +861,9 @@ class WritingWorkspaceLayoutTests(TestCase):
         self.assertIn(self.window.export_pdf_action, file_menu.actions())
         self.assertFalse(self.window.export_pdf_action.isEnabled())
         self.assertFalse(self.window.compile_authorized_roots)
-        self.assertEqual(self.window.toolbox_action.text(), "项目导航")
+        self.assertEqual(self.window.toolbox_action.text(), "项目信息")
+        self.assertNotIn(self.window.console_action, actions)
+        self.assertNotIn(self.window.toolbox_action, actions)
 
     def test_source_view_switch_and_project_navigation_keep_existing_widget_identity(self):
         from PySide6.QtCore import QPoint, QRect
@@ -853,12 +882,12 @@ class WritingWorkspaceLayoutTests(TestCase):
         tab_rect = QRect(tab_bar.mapTo(self.window, tab_bar.tabRect(0).topLeft()), tab_bar.tabRect(0).size())
         self.assertFalse(title_rect.intersects(tab_rect))
         navigation = self.window.toolbox_navigation
-        self.assertEqual(navigation.count(), 9)
+        self.assertEqual(navigation.count(), 8)
         self.assertIs(navigation.widget(0), self.window.tree)
         self.assertIs(navigation.widget(1), self.window.outline_panel)
         self.assertEqual([label.text() for label in navigation.findChildren(QLabel, "toolboxSectionLabel")],
-                         ["项目", "工具", "写作"])
-        buttons = [navigation.navigationButton(index) for index in range(9)]
+                         [])
+        buttons = [navigation.navigationButton(index) for index in range(navigation.count())]
         for index in (1, 7, 0):
             navigation.setCurrentIndex(index)
             self.assertIs(navigation.currentWidget(), navigation.widget(index))
@@ -868,7 +897,7 @@ class WritingWorkspaceLayoutTests(TestCase):
         self.window.resize(1440, 900)
         self.settle()
         self.assertIs(self.window.structure.mode_widget, title)
-        self.assertEqual([navigation.navigationButton(index) for index in range(9)], buttons)
+        self.assertEqual([navigation.navigationButton(index) for index in range(navigation.count())], buttons)
         self.assertFalse(self.window.compile_authorized_roots)
 
     def test_wide_navigation_keeps_source_and_loaded_pdf_beside_each_other(self):
@@ -955,6 +984,60 @@ class WritingWorkspaceLayoutTests(TestCase):
                 fresh.close()
                 self.application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_legacy_toolbar_state_cannot_cover_writing_task_tabs_after_layout_refresh(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMainWindow, QToolBar
+        legacy = QMainWindow()
+        legacy.resize(1440, 900)
+        for name in ("mainToolbar", "workspaceToolbar"):
+            bar = QToolBar(name, legacy)
+            bar.setObjectName(name)
+            bar.addAction("Legacy command")
+            legacy.addToolBar(bar)
+            legacy.addToolBarBreak()
+        legacy.show()
+        self.settle()
+        self.settings.settings.setValue("window/block_console_state", legacy.saveState())
+        legacy.close()
+        legacy.deleteLater()
+
+        # Exercise both the old toolbar record and the state written by the
+        # first upgraded window. Deferred status/layout updates must not pull
+        # the nested command bar back into QMainWindow's toolbar layout.
+        for cycle in range(2):
+            fresh = MainWindow(settings_store=self.settings)
+            try:
+                fresh.auto_compile_action.setChecked(False)
+                fresh.resize(1440, 900)
+                fresh.show()
+                fresh.new_document()
+                editor = fresh.current_tab().editor
+                original = editor.toPlainText()
+                for scale in (1.0, 1.25, 1.5):
+                    fresh.set_ui_scale(scale)
+                    fresh.workspace.refresh()
+                    fresh.layout().invalidate()
+                    QTest.qWait(120)
+                    tabs = fresh.formatting.ribbon.tabs
+                    commands = fresh.main_toolbar
+                    bounds = commands.rect().translated(commands.mapTo(tabs, QPoint()))
+                    for index in range(tabs.count()):
+                        tab_rect = tabs.tabBar().tabRect(index).translated(
+                            tabs.tabBar().mapTo(tabs, QPoint()))
+                        self.assertFalse(bounds.intersects(tab_rect), (cycle, scale, index, bounds, tab_rect))
+                        self.assertTrue(tabs.rect().contains(tab_rect))
+                    page = tabs.currentWidget()
+                    page_rect = page.rect().translated(page.mapTo(tabs, QPoint()))
+                    self.assertFalse(bounds.intersects(page_rect))
+                    self.assertEqual(editor.toPlainText(), original)
+                    self.assertFalse(fresh.compile_authorized_roots)
+            finally:
+                for tab in fresh.tabs.values():
+                    fresh.documents.cancel_save_timer(tab)
+                    tab.modified = tab.dirty = False
+                fresh.close()
+                self.application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_welcome_allows_explicit_toolbox_and_selected_folder_navigation(self):
         from tempfile import TemporaryDirectory
         self.window.resize(1440, 900)
@@ -974,6 +1057,44 @@ class WritingWorkspaceLayoutTests(TestCase):
             self.settle()
             self.assertTrue(self.window.toolbox_dock.isVisible())
             self.assertEqual(self.window.selected_project_scope, Path(directory).resolve())
+
+    def test_welcome_keeps_header_actions_and_recents_in_one_reading_column(self):
+        from PySide6.QtCore import QPoint
+        page = self.window.welcome_page
+        page.set_toolchain_status(True, "ready")
+        self.window.resize(1920, 1080)
+        self.settle()
+        title = page.findChild(QLabel, "welcomeTitle")
+        action = page.new_project_button
+        title_bottom = title.mapTo(page, QPoint(0, title.height())).y()
+        action_top = action.mapTo(page, QPoint()).y()
+        self.assertLess(action_top - title_bottom, 110,
+                        "Growing the window must not stretch the header away from its actions")
+        self.assertLess(page._card_widgets[0].width(), 1200,
+                        "Recent project lines need a bounded reading width")
+        self.assertGreater(action.mapTo(page, QPoint()).x(), 200)
+
+    def test_welcome_recent_names_fit_the_button_after_resize_and_scale(self):
+        page = self.window.welcome_page
+        name = "Research_" * 24
+        page.set_recent_projects([Path("/sample") / name], recent_files=[])
+        button = page._recent_buttons[0]
+        original = button.accessibleName()
+        for scale in (1., 1.5):
+            self.window.set_ui_scale(scale)
+            for width in (1920, 1080):
+                self.window.resize(width, 900)
+                self.settle()
+                # Ask the real button style how much room its icon/padding need.
+                available = button.width() - button.iconSize().width() - 48
+                for line in button.text().splitlines():
+                    self.assertLessEqual(button.fontMetrics().horizontalAdvance(line), available)
+                self.assertEqual(button.accessibleName(), original)
+        page.open_file_button.setFocus(Qt.FocusReason.TabFocusReason)
+        self.window.resize(1440, 900)
+        self.settle()
+        self.assertTrue(page.open_file_button.hasFocus())
+        self.assertIs(page._recent_buttons[0], button)
 
     def test_welcome_primary_feedback_and_actions_fit_all_scale_tiers(self):
         from PySide6.QtCore import QPoint, QRect
@@ -996,8 +1117,9 @@ class WritingWorkspaceLayoutTests(TestCase):
                     self.assertTrue(page.scroll.viewport().rect().contains(area), (scale, width, action.text()))
                 first_row = [page.action_grid.itemAt(i).widget() for i in range(page.action_grid.count())
                              if page.action_grid.getItemPosition(i)[0] == 0]
-                self.assertGreater(max(action.mapTo(page, QPoint()).x() + action.width()
-                                       for action in first_row), page.width() * .9, (scale, width))
+                first_edge = min(action.mapTo(page, QPoint()).x() for action in first_row)
+                last_edge = max(action.mapTo(page, QPoint()).x() + action.width() for action in first_row)
+                self.assertAlmostEqual(first_edge, page.width() - last_edge, delta=20)
                 geometry = button.geometry()
                 normal = button.grab().toImage()
                 button.setFocus(Qt.FocusReason.TabFocusReason)
@@ -1287,11 +1409,12 @@ class WorkbenchSurfaceTests(TestCase):
         from PySide6.QtWidgets import QStyle, QStyleOptionToolButton
         self.window.new_document()
         self.window.resize(1440, 900)
+        self.window.formatting.ribbon.tabs.setCurrentIndex(3)
         self.settle()
         toolbar = self.window.findChild(QToolBar, "mainToolbar")
         targets = (toolbar.widgetForAction(self.window.save_action),
                    toolbar.widgetForAction(self.window.compile_action),
-                   self.window.workspace.navigation, self.window.console_button,
+                   self.window.console_button,
                    self.window.source_preview_area.editor_button)
         state = QStyle.StateFlag
         extras = {"normal": state.State_Enabled,
@@ -1972,6 +2095,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                 application.ui_scale_manager.apply_scale(previous)
 
     def test_word_count_keyboard_targets_remain_visible_in_small_console(self):
+        from app.gui.main_window_layout import show_console
         from app.core.latex_tools import LaTeXToolchain
         from PySide6.QtGui import QTextCursor
         from tests.test_gui_editor import isolated_settings
@@ -2004,7 +2128,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                         with self.subTest(scale=scale):
                             window.set_ui_scale(scale)
                             window.resize(1080, 720)
-                            window.bottom_tabs.setCurrentIndex(0)
+                            show_console(window, window.word_count_panel)
                             application.processEvents()
                             total = sum(window.vertical_splitter.sizes())
                             window.vertical_splitter.setSizes([total - 110, 110])
@@ -2099,6 +2223,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                             total = sum(window.vertical_splitter.sizes())
                             window.vertical_splitter.setSizes([total - 110, 110])
                             window.bottom_tabs.setCurrentIndex(4)
+                            window.source_panels.set_console(True, page=panel)
                             panel.refresh_button.setFocus()
                             for _ in range(5):
                                 application.processEvents()
@@ -2162,6 +2287,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                 application.ui_scale_manager.apply_scale(previous)
 
     def test_small_console_keeps_diagnostic_keyboard_targets_visible_at_all_scales(self):
+        from app.gui.main_window_layout import show_console
         from app.core.diagnostics import Diagnostic
         from tests.test_gui_editor import isolated_settings
         application = _app()
@@ -2185,7 +2311,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                     with self.subTest(scale=scale):
                         window.set_ui_scale(scale)
                         window.resize(1080, 720)
-                        window.bottom_tabs.setCurrentIndex(0)
+                        show_console(window, panel)
                         application.processEvents()
                         total = sum(window.vertical_splitter.sizes())
                         window.vertical_splitter.setSizes([total - 110, 110])
@@ -2237,6 +2363,7 @@ class WorkbenchVisualSmokeTests(TestCase):
                 application.ui_scale_manager.apply_scale(previous)
 
     def test_console_collapse_keeps_header_and_restores_diagnostic_focus_at_all_scales(self):
+        from app.gui.main_window_layout import show_console
         from tests.test_gui_editor import isolated_settings
         application = _app()
         window = MainWindow(settings_store=isolated_settings())
@@ -2248,7 +2375,8 @@ class WorkbenchVisualSmokeTests(TestCase):
                 with self.subTest(scale=scale):
                     window.set_ui_scale(scale)
                     window.resize(1080, 720)
-                    window.bottom_tabs.setCurrentIndex(3)
+                    show_console(window, window.diagnostic_panel)
+                    window.formatting.ribbon.tabs.setCurrentIndex(3)
                     for _ in range(5):
                         application.processEvents()
                     button = (window.bottom_collapse_button if not window.bottom_collapse_button.isHidden()
@@ -2287,12 +2415,12 @@ class WorkbenchVisualSmokeTests(TestCase):
             window.activateWindow()
             window.set_toolbox_visible(True)
             navigation = window.toolbox_navigation
-            navigation.setCurrentIndex(7)
+            navigation.setCurrentIndex(5)
             panel = window.references_panel
             panel.reference_tabs.setCurrentIndex(1)
             navigation.setFocus()
             application.processEvents()
-            button = navigation.navigationButton(7)
+            button = navigation.more
             self.assertIs(application.focusWidget(), button)
             QTest.keyClick(button, Qt.Key.Key_Tab)
             application.processEvents()
@@ -2303,9 +2431,12 @@ class WorkbenchVisualSmokeTests(TestCase):
             previous = application.focusWidget()
             self.assertIsNotNone(previous)
             self.assertFalse(navigation.isAncestorOf(previous))
-            QTest.keyClick(previous, Qt.Key.Key_Tab)
-            self.assertIs(application.focusWidget(), button)
+            # The new top-task layout can exit to the source editor. Tab there
+            # intentionally inserts indentation, so it is not a navigation key.
+            self.assertFalse(window.current_tab().dirty)
         finally:
+            for tab in window.tabs.values():
+                tab.modified = tab.dirty = False
             window.close()
             application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
@@ -2338,7 +2469,8 @@ class WorkbenchVisualSmokeTests(TestCase):
                 self.assertIs(application.focusWidget(), before)
                 QTest.keyClick(before, Qt.Key.Key_Tab)
                 application.processEvents()
-                self.assertIs(application.focusWidget(), navigation.navigationButton(selected))
+                self.assertIs(application.focusWidget(),
+                              navigation.navigationButton(selected) if selected in (0, 1, 3) else navigation.more)
                 QTest.keyClick(application.focusWidget(), Qt.Key.Key_Backtab)
                 self.assertIs(application.focusWidget(), before)
                 QTest.keyClick(before, Qt.Key.Key_Tab)
@@ -2381,18 +2513,22 @@ class WorkbenchVisualSmokeTests(TestCase):
             window.show()
             window.activateWindow()
             window.set_toolbox_visible(True)
-            window.sidebar_tabs.setCurrentIndex(7)
+            window.sidebar_tabs.setCurrentIndex(5)
             panel = window.references_panel
             panel.reference_tabs.setCurrentIndex(1)
             panel.check_locate_button.setEnabled(True)
-            scroll = window.sidebar_tabs.widget(7)
+            scroll = window.sidebar_tabs.widget(5)
             for scale in (0.9, 1.0, 1.1, 1.25, 1.5):
                 with self.subTest(scale=scale):
                     window.set_ui_scale(scale)
                     window.resize(1080, 720)
                     application.processEvents()
                     scroll.verticalScrollBar().setValue(0)
-                    window.log_view.setFocus()
+                    # The former hidden bottom-log view is no longer a keyboard
+                    # entry. Walk out of the last visible citation action first,
+                    # then verify reverse entry reveals that same action.
+                    panel.check_locate_button.setFocus()
+                    QTest.keyClick(panel.check_locate_button, Qt.Key.Key_Tab)
                     application.processEvents()
                     button = panel.check_locate_button
                     for _ in range(6):
@@ -2424,9 +2560,9 @@ class WorkbenchVisualSmokeTests(TestCase):
             ("images", window.images_panel.table, 3, window.images_panel.material_tabs, 0),
             ("materials", window.images_panel.health_table, 3, window.images_panel.material_tabs, 1),
             ("history", window.history_panel.table, 4, None, None),
-            ("references", window.references_panel.table, 7, window.references_panel.reference_tabs, 0),
-            ("citations", window.references_panel.health_table, 7, window.references_panel.reference_tabs, 1),
-            ("labels", window.labels_panel.table, 8, None, None),
+            ("references", window.references_panel.table, 5, window.references_panel.reference_tabs, 0),
+            ("citations", window.references_panel.health_table, 5, window.references_panel.reference_tabs, 1),
+            ("labels", window.labels_panel.table, 6, None, None),
             ("errors", window.error_table, None, window.bottom_tabs, 1),
             ("diagnostics", window.diagnostic_panel.table, None, window.bottom_tabs, 3),
         )
@@ -2439,7 +2575,10 @@ class WorkbenchVisualSmokeTests(TestCase):
                 window.resize(1080, 720)
                 for name, table, tool, tabs, tab_index in cases:
                     if tool is not None:
+                        window.set_toolbox_visible(True)
                         window.sidebar_tabs.setCurrentIndex(tool)
+                    else:
+                        window.source_panels.set_console(True)
                     if tabs is not None:
                         tabs.setCurrentIndex(tab_index)
                     table.setRowCount(2)
@@ -2483,28 +2622,26 @@ class WorkbenchVisualSmokeTests(TestCase):
             window.set_ui_scale(1.5)
             window.resize(1080, 720)
             navigation = window.toolbox_navigation
-            # C's compact layout can now fit all items. Force actual overflow
-            # so this still tests scrolling rather than only focus traversal.
-            navigation.rail_scroll.setFixedHeight(260)
             application.processEvents()
-            self.assertGreater(navigation.rail_scroll.verticalScrollBar().maximum(), 0)
+            self.assertEqual(navigation.rail_scroll.verticalScrollBar().maximum(), 0)
             first = navigation.navigationButton(0)
             first.setFocus()
             self.assertTrue(wait_until(first.hasFocus))
-            for index in range(1, navigation.count()):
-                QTest.keyClick(application.focusWidget(), Qt.Key.Key_Down)
+            for index in (1, 3):
+                QTest.keyClick(application.focusWidget(), Qt.Key.Key_Right)
                 application.processEvents()
                 target = navigation.navigationButton(index)
                 self.assertIs(application.focusWidget(), target)
                 self.assertEqual(navigation.currentIndex(), index)
                 self.assertTrue(target.visibleRegion().contains(target.rect()), index)
-            self.assertGreater(navigation.rail_scroll.verticalScrollBar().value(), 0)
-            for index in reversed(range(navigation.count() - 1)):
-                QTest.keyClick(application.focusWidget(), Qt.Key.Key_Up)
+            for combo_index in range(navigation.more.count()):
+                index = navigation.more.itemData(combo_index)
+                navigation.more.setFocus()
+                navigation.more.setCurrentIndex(combo_index)
                 application.processEvents()
-                target = navigation.navigationButton(index)
-                self.assertIs(application.focusWidget(), target)
-                self.assertTrue(target.visibleRegion().contains(target.rect()), index)
+                self.assertEqual(navigation.currentIndex(), index)
+                self.assertIn(navigation.tabText(index), navigation.more.currentText())
+                self.assertTrue(navigation.more.visibleRegion().contains(navigation.more.rect()))
             self.assertFalse(window.compile_authorized_roots)
         finally:
             window.close()
@@ -2528,8 +2665,8 @@ class WorkbenchVisualSmokeTests(TestCase):
         try:
             window.show()
             window.set_toolbox_visible(True)
-            window.sidebar_tabs.setCurrentIndex(7)
-            scroll = window.sidebar_tabs.widget(7)
+            window.sidebar_tabs.setCurrentIndex(5)
+            scroll = window.sidebar_tabs.widget(5)
             for scale in (0.9, 1.0, 1.1, 1.25, 1.5):
                 window.set_ui_scale(scale)
                 window.resize(1080, 720)
@@ -2540,16 +2677,16 @@ class WorkbenchVisualSmokeTests(TestCase):
                         application.processEvents()
                         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                         controls = ((panel.add_button, panel.import_button, panel.refresh_button,
-                                     panel.insert_button, panel.check_button) if tab_index == 0 else
+                                     panel.load_button, panel.search_edit, panel.insert_button, panel.check_button) if tab_index == 0 else
                                     (panel.check_refresh_button, panel.check_cancel_button, panel.check_locate_button))
                         for control in controls:
                             scroll.ensureWidgetVisible(control)
                             application.processEvents()
                             rect = control.rect()
                             rect.moveTopLeft(control.mapTo(scroll.viewport(), rect.topLeft()))
-                            self.assertTrue(scroll.viewport().rect().contains(rect), (scale, control.text(), rect))
+                            self.assertTrue(scroll.viewport().rect().contains(rect), (scale, control.objectName(), rect))
                             self.assertTrue(control.visibleRegion().contains(control.rect()),
-                                            (scale, control.text(), control.visibleRegion().boundingRect()))
+                                            (scale, control.objectName(), control.visibleRegion().boundingRect()))
                             self.assertGreaterEqual(control.width(), control.sizeHint().width())
                 with self.subTest(scale=scale, detail=True):
                     self.assertIn(key, panel.check_detail.toPlainText())
@@ -2558,7 +2695,8 @@ class WorkbenchVisualSmokeTests(TestCase):
                     self.assertEqual(panel.check_locations.item(0).toolTip(), panel.check_locations.item(0).text())
                     self.assertGreaterEqual(panel.health_table.rowHeight(0), panel.health_table.fontMetrics().height() + 4)
                 for index in range(window.sidebar_tabs.count()):
-                    button = window.sidebar_tabs.navigationButton(index)
+                    button = (window.sidebar_tabs.navigationButton(index) if index in (0, 1, 3)
+                              else window.sidebar_tabs.more)
                     window.sidebar_tabs.rail_scroll.ensureWidgetVisible(button)
                     application.processEvents()
                     self.assertTrue(button.visibleRegion().contains(button.rect()), (scale, index))
@@ -3351,3 +3489,192 @@ class AppUpdateVisualTests(TestCase):
         finally:
             dialog.close()
             dialog.deleteLater()
+
+
+class ToolboxPageSelectionTests(TestCase):
+    def _navigation(self):
+        from app.gui.toolbox_navigation import ToolboxNavigation
+        from PySide6.QtWidgets import QWidget
+        _app()
+        nav = ToolboxNavigation()
+        for name in ('Files', 'Outline', 'Search', 'Assets', 'History', 'References', 'Labels', 'Log'):
+            nav.addTab(QWidget(), name, 'history')
+        nav.finish()
+        nav.resize(500, 400)
+        nav.show()
+        QApplication.processEvents()
+        self.addCleanup(nav.deleteLater)
+        self.addCleanup(nav.close)
+        return nav
+
+    def test_more_selection_preserves_page_instances_and_logical_indices(self):
+        nav = self._navigation()
+        self.assertEqual([nav.more.itemData(i) for i in range(nav.more.count())], [2, 4, 5, 6, 7])
+        selected = []
+        nav.currentChanged.connect(selected.append)
+        history = nav.widget(4)
+        nav.more.setCurrentIndex(nav.more.findData(4))
+        self.assertIs(nav.currentWidget(), history)
+        self.assertEqual(nav.currentIndex(), 4)
+        self.assertIn('History', nav.more.currentText())
+        nav.setCurrentIndex(0)
+        self.assertEqual(nav.more.currentIndex(), -1)
+        self.assertEqual(selected, [4, 0])
+
+    def test_more_keyboard_selects_history_without_opening_a_menu(self):
+        nav = self._navigation()
+        nav.more.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(nav.more, Qt.Key.Key_Down)
+        self.assertEqual(nav.currentIndex(), 2)
+        QTest.keyClick(nav.more, Qt.Key.Key_Down)
+        self.assertEqual(nav.currentIndex(), 4)
+        self.assertEqual(nav.more.currentData(), 4)
+
+
+class UiPolishRegressionTests(TestCase):
+    def test_structure_tab_close_button_and_vector_arrows_in_stylesheet(self) -> None:
+        from app.gui.theme import SCALE_TIERS, UiMetrics, TypographyMetrics, stylesheet
+        qss = stylesheet(UiMetrics(1.0), TypographyMetrics(1.0))
+        self.assertIn("QWidget#sourceStructurePage QTabBar::close-button", qss)
+        self.assertIn("chevron-down-muted.svg", qss)
+        self.assertIn("chevron-up-muted.svg", qss)
+        self.assertIn('QComboBox#informationMore[active="true"]', qss)
+        self.assertIn('QWidget#wordStat[primary="true"]', qss)
+        for scale in SCALE_TIERS:
+            rendered = stylesheet(UiMetrics(scale), TypographyMetrics(scale))
+            self.assertIn("QWidget#sourceStructurePage QTabBar::close-button", rendered)
+
+    def test_information_more_active_property_tracks_overflow_selection(self) -> None:
+        from app.gui.toolbox_navigation import ToolboxNavigation
+        from PySide6.QtWidgets import QWidget
+        _app()
+        nav = ToolboxNavigation()
+        self.addCleanup(nav.deleteLater)
+        self.addCleanup(nav.close)
+        for name in ("文件", "大纲", "搜索", "资源", "历史", "引用", "标签", "日志"):
+            nav.addTab(QWidget(), name, "history")
+        nav.finish()
+        self.assertEqual(nav.more.property("active"), "false")
+        nav.setCurrentIndex(5)
+        self.assertEqual(nav.more.property("active"), "true")
+        nav.setCurrentIndex(0)
+        self.assertEqual(nav.more.property("active"), "false")
+
+    def test_idle_stop_button_collapses_and_expands_on_enable(self) -> None:
+        from tests.test_gui_editor import isolated_settings
+        application = _app()
+        window = MainWindow(settings_store=isolated_settings())
+        self.addCleanup(window.close)
+        window.auto_compile_action.setChecked(False)
+        window.new_document()
+        window.show()
+        for _ in range(5):
+            application.processEvents()
+        toolbar = window.findChild(QToolBar, "mainToolbar")
+        self.assertIsNotNone(toolbar)
+        stop_btn = toolbar.widgetForAction(window.stop_compile_action)
+        self.assertIsNotNone(stop_btn)
+        self.assertEqual(stop_btn.maximumWidth(), 0)
+        window.stop_compile_action.setEnabled(True)
+        self.assertGreater(stop_btn.maximumWidth(), 0)
+        window.stop_compile_action.setEnabled(False)
+        self.assertEqual(stop_btn.maximumWidth(), 0)
+        for tab in window.tabs.values():
+            window.documents.cancel_save_timer(tab)
+            tab.modified = tab.dirty = False
+
+    def test_structure_breadcrumb_emits_clickable_ancestor_offset(self) -> None:
+        from PySide6.QtCore import QPoint
+        from app.gui.structure_view import StructureBreadcrumb
+        application = _app()
+        crumb = StructureBreadcrumb()
+        self.addCleanup(crumb.deleteLater)
+        crumb.resize(480, 32)
+        crumb.set_path(["main.tex", "研究背景", "理论公式", "公式"], [None, 42, 98, None])
+        crumb.show()
+        application.processEvents()
+        crumb.grab()  # Populate cached chip hit rectangles.
+        clicked: list[int] = []
+        crumb.sectionClicked.connect(clicked.append)
+        self.assertEqual(len(crumb._chip_rects), 4)
+        for index in (0, 1, 2, 3):
+            rect, target = crumb._chip_rects[index]
+            center = QPoint(int(rect.center().x()), int(rect.center().y()))
+            QTest.mouseClick(crumb, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+        self.assertEqual(clicked, [42, 98])
+
+    def test_settings_dialog_localizes_ocr_status_and_buttons(self) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox
+        from app.gui.settings_dialog import SettingsDialog
+        from tests.test_gui_editor import isolated_settings
+        _app()
+        prefs = isolated_settings().load_preferences()
+        with patch("app.optional_tools.pix2tex.manager.OcrManager.status", return_value="NOT_INSTALLED"):
+            dialog = SettingsDialog(prefs)
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("未安装", dialog.ocr_status.text())
+        self.assertNotIn("NOT_INSTALLED", dialog.ocr_status.text())
+        button_box = dialog.findChild(QDialogButtonBox)
+        self.assertIsNotNone(button_box)
+        ok_btn = button_box.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_btn = button_box.button(QDialogButtonBox.StandardButton.Cancel)
+        self.assertEqual(ok_btn.text(), "保存设置")
+        self.assertEqual(ok_btn.objectName(), "primaryButton")
+        self.assertEqual(cancel_btn.text(), "取消")
+
+    def test_project_wizard_template_list_syncs_bidirectionally(self) -> None:
+        from app.gui.project_panels import ProjectWizardDialog
+        _app()
+        dialog = ProjectWizardDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.template_list.focusPolicy(), Qt.FocusPolicy.ClickFocus)
+        self.assertGreater(dialog.template_list.count(), 0)
+        dialog.template_list.setCurrentRow(1)
+        chosen_key = dialog.template_list.item(1).data(Qt.ItemDataRole.UserRole)
+        self.assertEqual(dialog.template_combo.currentData(), chosen_key)
+        self.assertIn("[", dialog.template_list.item(1).text())
+        blank_idx = dialog.template_combo.findData("blank_article")
+        dialog.template_combo.setCurrentIndex(blank_idx)
+        current = dialog.template_list.currentItem()
+        self.assertIsNotNone(current)
+        self.assertEqual(current.data(Qt.ItemDataRole.UserRole), "blank_article")
+
+    def test_narrow_references_panel_switches_to_card_mode(self) -> None:
+        from app.gui.project_panels import ReferencesPanel
+        application = _app()
+        panel = ReferencesPanel()
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.close)
+        bib = "@article{Kidd2002,\n  author={Kidd, R.},\n  title={Pendulum Period},\n  year={2002}\n}\n"
+        panel.set_references(["Kidd2002"], [], bib_text=bib)
+        self.assertEqual(panel.insert_button.text(), "插入引用")
+        panel.resize(260, 420)
+        panel.show()
+        application.processEvents()
+        self.assertTrue(panel._card_delegate.compact)
+        self.assertEqual(panel.table.columnCount(), 5)
+        self.assertTrue(panel.table.isColumnHidden(1))
+        self.assertTrue(panel.table.horizontalHeader().isHidden())
+        self.assertEqual(panel.table.item(0, 0).text(), "Kidd2002")
+        panel.resize(560, 420)
+        application.processEvents()
+        self.assertFalse(panel._card_delegate.compact)
+        self.assertFalse(panel.table.isColumnHidden(1))
+
+    def test_history_diff_dialog_renders_structured_hunks_and_highlights(self) -> None:
+        from app.core.history import history_difference, structured_history_difference
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        _app()
+        before = "Old line\nShared\n"
+        after = "New line\nShared\n"
+        diff_str = history_difference(before, after)
+        structured = structured_history_difference(before, after)
+        dialog = HistoryDiffDialog("main.tex", "2026-12-02 01:00:00", diff_str, structured=structured)
+        self.addCleanup(dialog.deleteLater)
+        text = dialog.diff_view.toPlainText()
+        self.assertIn("行附近有改动", text)
+        self.assertIn("-Old line", text)
+        self.assertIn("+New line", text)
+        self.assertIn("1 行删减", dialog.summary_label.text())
+        self.assertIn("1 行新增", dialog.summary_label.text())
+        self.assertGreaterEqual(len(dialog.diff_view.extraSelections()), 3)

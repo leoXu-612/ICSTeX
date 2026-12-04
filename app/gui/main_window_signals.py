@@ -87,6 +87,9 @@ def connect_signals(window: "MainWindow") -> None:
     window.sidebar_tabs.currentChanged.connect(window.project_panels.refresh_visible)
     window.auto_compile_action.toggled.connect(window.sync_auto_compile_toggle)
     window.auto_compile_action.toggled.connect(window._persist_preferences_from_ui)
+    window.interactive_preview_action.toggled.connect(window._persist_preferences_from_ui)
+    if window.preferences.interactive_preview:
+        window.pdf_panel.set_interactive_preview(True)
     window.auto_compile_toggle.toggled.connect(window.sync_auto_compile_action)
 
     # Settings / find / replace
@@ -98,6 +101,8 @@ def connect_signals(window: "MainWindow") -> None:
     # Editor tab life cycle
     window.editor_tabs.tabCloseRequested.connect(window.close_tab)
     window.editor_tabs.currentChanged.connect(window.on_current_tab_changed)
+    window.editor_tabs.currentChanged.connect(window.compile.sync_interactive_manager)
+    window.block_mode_action.toggled.connect(window.compile.sync_interactive_manager)
     window.editor_tabs.currentChanged.connect(window.structure.current_changed)
     window.block_mode_action.toggled.connect(window.structure.current_changed)
     window.tree.doubleClicked.connect(window.open_tree_item)
@@ -142,6 +147,8 @@ def connect_signals(window: "MainWindow") -> None:
     window.images_panel.insertRequested.connect(window.insert_existing_image)
     window.history_panel.refreshRequested.connect(window.refresh_project_panels)
     window.history_panel.restoreRequested.connect(window.restore_history_snapshot)
+    window.history_panel.compareRequested.connect(window.project_panels.preview_history_snapshot)
+    window.references_panel.loadRequested.connect(lambda: window.citations.request(show_report=False))
     window.history_panel.checkpointRequested.connect(window.project_checkpoint_action.trigger)
     window.history_panel.checkpointRestoreRequested.connect(window.restore_checkpoint_action.trigger)
 

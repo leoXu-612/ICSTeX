@@ -13,6 +13,11 @@ editing with live compilation, PDF preview, SyncTeX hooks, Word Count, error
 parsing, beginner-friendly insertion tools, project templates, and packaging
 scaffolding.
 
+The source build offers **编译 → 交互式快速预览**. This opt-in mode merges
+typing bursts and prewarms XeLaTeX and its PDF converter for automatic previews.
+It also prefetches the next PDF page in the reading direction. See the
+[writing guide](docs/user-guide.md#7-编译预览与-pdf).
+
 Beta 5 adds **结构 / 源码** views of the same
 `.tex` document: common sections and content blocks can be edited, deleted, moved
 and nested through the existing source editor and Undo history. Content editing

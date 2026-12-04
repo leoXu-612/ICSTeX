@@ -9,10 +9,11 @@ wired, so existing tests and callers do not need to change.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from app.core.compiler import BuildPurpose
@@ -31,6 +32,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
+# Restart on every edit. This also merges normal 130–180 ms inter-key gaps.
+INTERACTIVE_PREVIEW_IDLE_MS = 200
+
 
 class DocumentLifecycle:
     """Owns editor factory, debounced save timer, history snapshots, and external
@@ -40,6 +44,7 @@ class DocumentLifecycle:
     def __init__(self, window: "MainWindow") -> None:
         self.window = window
         self.checkpoint_tabs: set[int] = set()
+        self._close_holds: set[int] = set()
         self._pending_root_save = None
 
     # --- editor factory -----------------------------------------------------
@@ -54,6 +59,8 @@ class DocumentLifecycle:
         editor.sourceTextChanged.connect(window._on_editor_changed)
         editor.imageDropped.connect(window.insert_dropped_images)
         editor.texFilesDropped.connect(window.open_dropped_tex_files)
+        if hasattr(window, "formatting"):
+            window.formatting.register_editor(editor)
         return editor
 
     def apply_editor_font(self, editor: LaTeXEditor) -> None:
@@ -62,8 +69,74 @@ class DocumentLifecycle:
 
     # --- save coordination --------------------------------------------------
 
+    def writes_paused(self, tab: EditorTab) -> bool:
+        return id(tab) in self.checkpoint_tabs or id(tab) in self._close_holds
+
+    def deciding_close(self, tab: EditorTab) -> bool:
+        return id(tab) in self._close_holds
+
+    @contextmanager
+    def hold_for_close(self, tabs, window_event=None):
+        """A nested modal loop may dispatch both autosaves and root-wide flushes."""
+        held = [tab for tab in tabs if id(tab) not in self._close_holds]
+        pending = []
+        for tab in held:
+            self._close_holds.add(id(tab))
+            if tab.save_timer is not None and tab.save_timer.isActive():
+                pending.append((tab, max(1, tab.save_timer.remainingTime())))
+                tab.save_timer.stop()
+        completed = False
+        discarded = []
+        try:
+            yield discarded
+            completed = True
+        finally:
+            self._close_holds.difference_update(id(tab) for tab in held)
+            if not completed or window_event is None or not window_event.isAccepted():
+                for tab in discarded:
+                    self._honor_discard(tab)
+                for tab, remaining in pending:
+                    if (id(tab.editor) in self.window.tabs and (tab.modified or tab.dirty)
+                            and not tab.external_conflict and not tab.recovery_pending
+                            and not self.writes_paused(tab)):
+                        tab.save_timer.start(remaining)
+                if self.window.preferences.interactive_preview:
+                    self.window.compile.sync_interactive_manager()
+                self.window.compile.resume_coalesced_previews()
+
+    def _honor_discard(self, tab: EditorTab) -> None:
+        """A later Cancel keeps the window open; don't publish an earlier discarded draft."""
+        self.cancel_save_timer(tab)
+        tab.pending_compile_after_save = False
+        if tab.path is None:
+            return  # An untitled buffer can stay open without writing anything.
+        path = tab.path
+        try:
+            if safe_project_input(tab.project_scope or path.parent, path) is None:
+                raise OSError("文稿路径已改变")
+            data = path.read_bytes()
+            text = decode_latex_bytes(data, encoding=tab.encoding).text
+        except (OSError, LatexTextDecodeError) as exc:
+            self._external_conflict(tab, path)
+            self.window.statusBar().showMessage(f"无法重新载入已放弃修改的文稿：{exc}", 5000)
+            return
+        tab.modified = tab.recovery_pending = False
+        tab.recovery_base = None
+        self._replace_buffer_from_disk(tab, path, data, text)
+        self.window._set_tab_title(tab)
+
+    def save_for_close(self, tab: EditorTab) -> bool:
+        identity = id(tab)
+        self._close_holds.remove(identity)
+        try:
+            if tab.path is None:
+                return self.window.save_current_as()
+            return self.window.flush_pending_save(tab, compile_after_save=False)
+        finally:
+            self._close_holds.add(identity)
+
     def schedule_save(self, tab: EditorTab, *, compile_after_save: bool = False) -> None:
-        if not tab.path or tab.recovery_pending or id(tab) in self.checkpoint_tabs:
+        if not tab.path or tab.recovery_pending or self.writes_paused(tab):
             return
         window = self.window
         if tab.external_conflict:
@@ -77,7 +150,13 @@ class DocumentLifecycle:
             tab.save_timer = QTimer(tab.editor)
             tab.save_timer.setSingleShot(True)
             tab.save_timer.timeout.connect(lambda tab=tab: window.flush_pending_save(tab))
-        tab.save_timer.start(window.save_debounce_ms)
+        interactive = compile_after_save and window.compile.prepare_interactive_edit(tab)
+        if interactive:
+            tab.save_timer.setTimerType(Qt.TimerType.PreciseTimer)
+            tab.save_timer.start(min(INTERACTIVE_PREVIEW_IDLE_MS, window.save_debounce_ms))
+        else:
+            tab.save_timer.setTimerType(Qt.TimerType.CoarseTimer)
+            tab.save_timer.start(window.save_debounce_ms)
         if compile_after_save:
             window.statusBar().showMessage("等待输入暂停后自动编译...", 1500)
         else:
@@ -89,7 +168,7 @@ class DocumentLifecycle:
         *,
         compile_after_save: bool | None = None,
     ) -> bool:
-        if tab.path is None or tab.external_conflict or id(tab) in self.checkpoint_tabs:
+        if tab.path is None or tab.external_conflict or self.writes_paused(tab):
             return False
         should_compile = tab.pending_compile_after_save if compile_after_save is None else compile_after_save
         tab.pending_compile_after_save = False
@@ -114,7 +193,7 @@ class DocumentLifecycle:
             self.window.local_save_contents.pop(path, None)
 
     def compile_after_idle(self, tab: EditorTab) -> None:
-        if tab.manager is None or tab.recovery_pending or id(tab) in self.checkpoint_tabs:
+        if tab.manager is None or tab.recovery_pending or self.writes_paused(tab):
             return
         purpose = automatic_build_purpose(
             enabled=self.window.auto_compile_action.isChecked(),
@@ -140,7 +219,7 @@ class DocumentLifecycle:
                 self.window._compile_root_for_tab(tab) != target and tab.path.resolve() not in dependencies
             ):
                 continue
-            if id(tab) in self.checkpoint_tabs:
+            if self.writes_paused(tab):
                 return False
             if tab.external_conflict:
                 return False
@@ -183,7 +262,7 @@ class DocumentLifecycle:
         return bool(request is not None and (request[3] is None or not request[3].is_set()))
 
     def save_tab(self, tab: EditorTab, path: Path) -> bool:
-        if id(tab) in self.checkpoint_tabs:
+        if self.writes_paused(tab):
             return False
         window = self.window
         old_path = tab.path
@@ -230,6 +309,12 @@ class DocumentLifecycle:
         tab.external_conflict = False
         tab.recovery_pending = False
         tab.recovery_base = None
+        if old_path != path:
+            if tab.project_scope is None or not path.is_relative_to(tab.project_scope):
+                scope = window.selected_project_scope
+                tab.project_scope = scope if scope is not None and path.is_relative_to(scope) else path.parent
+            if tab is window.current_tab():
+                window.project_files.activate_tab_scope(tab)
         window._invalidate_include_cache()
         if tab.manager is None or old_path != path:
             tab.manager = window.create_compile_manager(path)
@@ -333,6 +418,22 @@ class DocumentLifecycle:
                 self._external_conflict(tab, path)
             window._watch_file(path)
             return
+        self._replace_buffer_from_disk(tab, path, data, disk_text)
+        root = window._compile_root_for_tab(tab)
+        for affected in window.dependencies.roots_for(path) - {root}:
+            window.dependencies.schedule_root(affected)
+        purpose = automatic_build_purpose(
+            enabled=window.auto_compile_action.isChecked(),
+            authorized=root in window.compile_authorized_roots,
+            fast_preview=window.preferences.fast_preview,
+        )
+        if purpose is None:
+            return
+        window.compile.compile_current(purpose=purpose, user_initiated=False,
+                                       _tab_id=id(tab.editor), _reason="外部修改")
+
+    def _replace_buffer_from_disk(self, tab, path, data, disk_text):
+        window = self.window
         captured_state = editor_view_state.capture(tab.editor)
         try:
             self.cancel_save_timer(tab)
@@ -355,18 +456,6 @@ class DocumentLifecycle:
         window.project_panels.source_changed(tab)
         if tab is window.current_tab():
             window._update_pdf_action_state()
-        root = window._compile_root_for_tab(tab)
-        for affected in window.dependencies.roots_for(path) - {root}:
-            window.dependencies.schedule_root(affected)
-        purpose = automatic_build_purpose(
-            enabled=window.auto_compile_action.isChecked(),
-            authorized=root in window.compile_authorized_roots,
-            fast_preview=window.preferences.fast_preview,
-        )
-        if purpose is None:
-            return
-        window.compile.compile_current(purpose=purpose, user_initiated=False,
-                                       _tab_id=id(tab.editor), _reason="外部修改")
 
     def _external_conflict(self, tab: EditorTab, path: Path) -> None:
         window = self.window

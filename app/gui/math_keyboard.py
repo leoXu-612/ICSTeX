@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from app.gui.responsive.helpers import ButtonFlowLayout
+from app.core.text_formatting import BRACKET_SHORTCUTS
+from PySide6.QtGui import QKeySequence
 from app.gui.theme import (COLOR_ACCENT, COLOR_BORDER, COLOR_SELECTED, COLOR_SURFACE,
                            COLOR_SURFACE_ALT, COLOR_TEXT, COLOR_TEXT_FAINT)
 
@@ -62,6 +64,12 @@ class MathKeyButton(QAbstractButton):
         self.setMinimumSize(42, 40)
         self.setAccessibleName(label)
         self.setToolTip(label)
+        kind_name = action.removeprefix("structure:")
+        if kind_name in BRACKET_SHORTCUTS:
+            name = {"round": "小括号", "square": "中括号", "brace": "大括号"}[kind_name]
+            self.setAccessibleName(name)
+            key = QKeySequence(BRACKET_SHORTCUTS[kind_name]).toString(QKeySequence.SequenceFormat.NativeText)
+            self.setToolTip(f"{name}：包裹所选内容，或插入后直接填写 · {key}")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def paintEvent(self, _event) -> None:  # type: ignore[no-untyped-def]
@@ -209,12 +217,12 @@ BASE_BUTTONS = [
     ("y", "text", "text:y"),
     ("上标", "script", "structure:superscript"),
     ("下标", "sub", "structure:subscript"),
-    ("(", "text", "text:("),
-    (")", "text", "text:)"),
+    ("(□)", "text", "structure:round"),
+    ("[□]", "text", "structure:square"),
     ("<", "text", "text:<"),
     (">", "text", "text:>"),
-    ("|a|", "abs", "text:|"),
-    (",", "text", "text:,"),
+    ("|a|", "abs", "structure:absolute"),
+    ("{□}", "text", "structure:brace"),
     ("≤", "text", "command:leq"),
     ("≥", "text", "command:geq"),
     ("ABC", "text", "toggle:abc"),
@@ -353,8 +361,12 @@ class MathKeyboard(QWidget):
         self.numbers_button.setAutoDefault(False)
         self.numbers_button.setToolTip("只切换数字键区；不改变公式草稿或撤销历史。")
         self.numbers_button.toggled.connect(self._toggle_numbers)
-        self.category_bar.addWidget(self.numbers_button)
-        self._root_layout.addLayout(self.category_bar)
+        category_header = QHBoxLayout()
+        category_header.setContentsMargins(0, 0, 0, 0)
+        category_header.setSpacing(8)
+        category_header.addLayout(self.category_bar, 1)
+        category_header.addWidget(self.numbers_button, 0, Qt.AlignmentFlag.AlignTop)
+        self._root_layout.addLayout(category_header)
 
         self.stack = QStackedWidget()
         self._base_page = self._build_base_page()

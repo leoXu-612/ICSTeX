@@ -8,7 +8,7 @@ from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer, Signal, Slot
 from shiboken6 import isValid
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QApplication,
@@ -26,9 +26,10 @@ from PySide6.QtWidgets import (
 
 from app.gui.icons import icon
 from app.gui.responsive.helpers import ButtonFlowLayout
+from app.core.file_observation import file_signature
 from app.core.pdf_identity import PdfContentIdentity
 from app.gui.main_window_support import set_dynamic_property
-from app.gui.theme import COLOR_TEXT_FAINT, PRIMARY_BUTTON_STATE_STYLE
+from app.gui.theme import COLOR_PDF_CANVAS, COLOR_TEXT_FAINT, PRIMARY_BUTTON_STATE_STYLE
 
 try:
     from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
@@ -66,6 +67,9 @@ class PdfPanel(QWidget):
         self.current_logical_key: Path | None = None
         self._document: Any = None
         self._view: Any = None
+        self._interactive_preview = None
+        self._preview_source = None
+        self._reader_pin = None
         self._view_has_loaded_document = False
         self._has_pages = False
         self._search_model: Any = None
@@ -206,8 +210,49 @@ class PdfPanel(QWidget):
         label.setText(label.fontMetrics().elidedText(
             self._export_target_text, Qt.TextElideMode.ElideMiddle, max(1, label.width())))
 
+    def keep_preview_file(self, path, release) -> None:
+        """Keep the PDF and its SyncTeX companion for as long as Qt reads them."""
+        if self._preview_source is None or self._preview_source[0] != path:
+            release()
+            return
+        self._release_preview_file()
+        self._reader_pin = (self._document.destroyed.connect(release), release)
+
+    def _release_preview_file(self) -> None:
+        if self._reader_pin is not None:
+            connection, release = self._reader_pin
+            self._reader_pin = None
+            QObject.disconnect(connection)
+            release()
+
+    def set_interactive_preview(self, enabled: bool) -> None:
+        """Enable adjacent-page rendering on the current viewer, including future reloads."""
+        if self._view is None:
+            return
+        preview = self._interactive_preview
+        if preview is None and enabled:
+            from app.gui.pdf_page_prefetch import AdjacentPagePreview
+            self._interactive_preview = AdjacentPagePreview(
+                self._view, self._page_size_and_scale, lambda: self._preview_source)
+        elif preview is not None and enabled != preview.enabled:
+            if enabled or preview.stale or preview.verify_dpr:
+                preview.set_enabled(enabled)
+            else:
+                preview.close()
+                self._interactive_preview = None
+
     def _create_pdf_view(self):
         view = QPdfView(self)
+        if sys.platform == "darwin" and QApplication.platformName() == "cocoa":
+            # Cocoa/Qt 6.11 FitToWidth can oscillate between scrollbar and
+            # viewport sizes. Reserve this gutter before attaching the PDF;
+            # leave zoom, scroll values and the render queue unchanged.
+            view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # QPdfView paints its canvas using Dark, independently of QSS. Apply
+        # the same surface to every replacement view without touching the PDF.
+        palette = view.palette()
+        palette.setColor(QPalette.ColorRole.Dark, QColor(COLOR_PDF_CANVAS))
+        view.setPalette(palette)
         view.setDocument(self._document)
         view.setPageMode(QPdfView.PageMode.MultiPage)
         view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
@@ -235,6 +280,11 @@ class PdfPanel(QWidget):
         old.deleteLater()
         if self._search_previous_focus and self._search_previous_focus() is old:
             self._search_previous_focus = weakref.ref(self._view)
+        if self._interactive_preview is not None:
+            enabled = self._interactive_preview.enabled
+            self._interactive_preview.close()
+            self._interactive_preview = None
+            self.set_interactive_preview(enabled)
         self.viewChanged.emit(self._view)
         return focused
 
@@ -294,6 +344,7 @@ class PdfPanel(QWidget):
             self.export_pdf_button,
             self.reveal_pdf_button,
         )
+        self._core_widgets = core_widgets
         for widget in core_widgets:
             row.addWidget(widget)
         row.addStretch()
@@ -312,6 +363,12 @@ class PdfPanel(QWidget):
         self._more_button.setMenu(self._build_overflow_menu())
         self._more_button.hide()
         row.addWidget(self._more_button)
+        self._scope_container = QWidget()
+        self._scope_slot = QHBoxLayout(self._scope_container)
+        self._scope_slot.setContentsMargins(4, 0, 0, 0)
+        self._scope_slot.setSpacing(2)
+        self._scope_container.hide()
+        row.addWidget(self._scope_container)
         layout.addWidget(toolbar)
         toolbar.hide()
         self._search_row = QWidget()
@@ -354,7 +411,21 @@ class PdfPanel(QWidget):
     def _update_toolbar_mode(self) -> None:
         if not hasattr(self, "_toolbar"):
             return
-        narrow = self._toolbar.width() < self._PDF_TOOLBAR_NARROW_WIDTH
+        if hasattr(self, "_scope_container"):
+            self._scope_container.setVisible(self._scope_slot.count() > 0)
+        row = self._toolbar.layout()
+        margins = row.contentsMargins() if row is not None else None
+        spacing = row.spacing() if row is not None else 6
+        extra_margin = (margins.left() + margins.right()) if margins is not None else 16
+        core_width = sum(w.sizeHint().width() for w in self._core_widgets)
+        secondary_width = self._secondary_panel.sizeHint().width()
+        scope_width = (
+            self._scope_container.sizeHint().width() + spacing
+            if hasattr(self, "_scope_container") and self._scope_slot.count() > 0
+            else 0
+        )
+        needed = extra_margin + core_width + secondary_width + scope_width + spacing * (len(self._core_widgets) + 1)
+        narrow = self._toolbar.width() < max(self._PDF_TOOLBAR_NARROW_WIDTH, needed)
         self._secondary_panel.setVisible(not narrow)
         self._more_button.setVisible(narrow)
 
@@ -452,9 +523,11 @@ class PdfPanel(QWidget):
             and self._document.status() == QPdfDocument.Status.Ready)
         if self.last_load_reused:
             self._loaded_identity = content_identity
+            self._preview_source = (path, content_identity.signature, content_identity.digest)
             self.display_status.setText("PDF 内容未变化，保留当前阅读位置")
             self.display_status.hide()
             return
+        self._preview_source = None
         self._load_generation += 1
         self._loaded_identity = None
         self._cancel_pending_zoom()
@@ -468,10 +541,14 @@ class PdfPanel(QWidget):
             focused = self._reset_pdf_view() if self._view_has_loaded_document else False
             self._view_has_loaded_document = True
             self._document.close()
+            self._release_preview_file()
+            before = file_signature(path)
             error = self._document.load(str(path))
             if (error == QPdfDocument.Error.None_ and content_identity is not None
                     and content_identity.still_matches(path)):
                 self._loaded_identity = content_identity
+            if error == QPdfDocument.Error.None_ and before is not None and file_signature(path) == before:
+                self._preview_source = (path, before, self._loaded_identity.digest if self._loaded_identity else None)
             self.display_status.setText("PDF 文件已载入；页面由查看器绘制" if error == QPdfDocument.Error.None_
                                         else "PDF 文件载入失败；编译结果不等于显示成功")
             self.display_status.setVisible(error != QPdfDocument.Error.None_)
@@ -492,6 +569,7 @@ class PdfPanel(QWidget):
 
     def clear_pdf(self) -> None:
         self._cancel_pending_zoom()
+        self._preview_source = None
         self._load_generation += 1
         self._loaded_identity = None
         self.last_load_reused = False
@@ -505,6 +583,7 @@ class PdfPanel(QWidget):
         self._set_pdf_toolbar_enabled(False)
         if self._document is not None:
             self._document.close()
+        self._release_preview_file()
         if self._search_model is not None:
             self._search_model.setSearchString("")
         self.pdf_search_edit.clear()
@@ -514,6 +593,15 @@ class PdfPanel(QWidget):
         if self._document is not None:
             self._update_page_controls()
 
+    def _should_show_freshness_banner(self) -> bool:
+        if not self._has_pages:
+            return False
+        severity = self.freshness_label.property("severity")
+        text = self.freshness_label.text()
+        if severity == "success" and "快速预览" not in text:
+            return False
+        return True
+
     def set_freshness(self, text: str, severity: str) -> None:
         # Compilation freshness is not a successful viewer load. Reuse the
         # existing load-error indication, without render polling or extra work.
@@ -522,7 +610,7 @@ class PdfPanel(QWidget):
             severity = "warning"
         self.freshness_label.setText(text)
         set_dynamic_property(self.freshness_label, "severity", severity)
-        self.freshness_label.setVisible(self._has_pages)
+        self.freshness_label.setVisible(self._should_show_freshness_banner())
         if not self._has_pages and hasattr(self, "_empty_hint"):
             self._empty_hint.setText("先编译一次，即可在这里查看排版结果。" if text == "尚未编译" else text)
 
@@ -769,7 +857,7 @@ class PdfPanel(QWidget):
         self.page_count_label.setText(f"/ {count}" if count else "")
         has_pages = count > 0
         self._toolbar.setVisible(has_pages)
-        self.freshness_label.setVisible(has_pages)
+        self.freshness_label.setVisible(self._should_show_freshness_banner())
         if not has_pages:
             self._search_row.hide()
         if self._has_pages != has_pages:
@@ -871,6 +959,10 @@ class PdfPanel(QWidget):
     def _page_geometry(self, page_index: int) -> tuple[float, float, float, float, float] | None:
         if self._view is None or self._document is None:
             return None
+        if self._interactive_preview is not None:
+            cached = self._interactive_preview.cached_geometry(page_index)
+            if cached is not None:
+                return cached
         margins = self._view.documentMargins()
         pages = [self._page_size_and_scale(index) for index in range(self._document.pageCount())]
         size, zoom = pages[page_index]

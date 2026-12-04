@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from app.core.document_structure import (
-    HEADINGS, SourceBlock, SourceEdit, Structure, delete_block, move_block, parse_structure,
+    HEADINGS, SourceBlock, SourceEdit, Structure, breadcrumb_ancestry, delete_block, move_block, parse_structure,
 )
 from app.core.logging_config import get_logger
 from app.core.text_positions import python_index_from_utf16, utf16_length
@@ -30,14 +30,20 @@ from app.gui.theme import COLOR_ACCENT, COLOR_SELECTED, COLOR_TEXT, ui_font, hea
 logger = get_logger(__name__)
 ROLE = Qt.ItemDataRole.UserRole
 LABELS = {"title": "文稿标题", "section": "章节", "text": "正文", "formula": "公式",
-          "table": "表格", "image": "图片", "list": "列表", "raw": "自定义 LaTeX"}
+          "table": "表格", "image": "图片", "list": "列表", "raw": "自定义 LaTeX", "format": "局部格式"}
 
 
 class StructureBreadcrumb(QLabel):
-    """Read-only path chips. Elision affects painting, never the accessible path."""
+    """Path chips with clickable parent section jumps; elision never alters accessible text."""
+    sectionClicked = Signal(int)
+
     def __init__(self):
         super().__init__()
         self._parts = ()
+        self._targets: tuple[int | None, ...] = ()
+        self._chip_rects: list[tuple[QRectF, int | None]] = []
+        self._hover_index = -1
+        self.setMouseTracking(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setObjectName("structureBreadcrumb")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -47,14 +53,17 @@ class StructureBreadcrumb(QLabel):
     def text(self):
         return " › ".join(self._parts)
 
-    def set_path(self, parts):
+    def set_path(self, parts, targets=None):
         parts = tuple(parts)
-        if parts == self._parts:
+        targets = tuple(targets) if targets is not None else (None,) * len(parts)
+        if parts == self._parts and targets == self._targets:
             return
         self._parts = parts
+        self._targets = targets
+        self._hover_index = -1
         # Keep QLabel's native static-text interface even though chips are painted.
         super().setText(self.text())
-        self.setToolTip(self.text())
+        self.setToolTip(self.text() + ("（点击上级章节可快速跳转）" if any(t is not None for t in targets) else ""))
         self.setAccessibleName("文稿路径：" + self.text())
         self.update()
 
@@ -64,42 +73,79 @@ class StructureBreadcrumb(QLabel):
     def minimumSizeHint(self):
         return QSize(0, self.sizeHint().height())
 
-    def _visible_parts(self):
+    def _visible_entries(self):
         metrics = self.fontMetrics()
-        labels = list(self._parts)
+        entries = list(zip(self._parts, self._targets))
         available = max(0, self.width())
         gap = metrics.horizontalAdvance("›") + 12
         def width():
-            return sum(min(140, metrics.horizontalAdvance(s) + 16) for s in labels) + gap * (len(labels) - 1)
-        if len(labels) > 3 and width() > available:
-            labels = [labels[0], "…", *labels[-2:]]
-        while len(labels) > 2 and width() > available:
-            labels.pop(1)
-        last_width = min(available, metrics.horizontalAdvance(labels[-1]) + 16)
-        if len(labels) > 1 and available - last_width - gap < 35:
-            labels = [labels[-1]]
-        remaining = max(0, available - last_width - gap * (len(labels) - 1))
-        per_parent = remaining // max(1, len(labels) - 1)
+            return sum(min(140, metrics.horizontalAdvance(label) + 16) for label, _ in entries) + gap * (len(entries) - 1)
+        if len(entries) > 3 and width() > available:
+            entries = [entries[0], ("…", None), *entries[-2:]]
+        while len(entries) > 2 and width() > available:
+            entries.pop(1)
+        last_width = min(available, metrics.horizontalAdvance(entries[-1][0]) + 16)
+        if len(entries) > 1 and available - last_width - gap < 35:
+            entries = [entries[-1]]
+        remaining = max(0, available - last_width - gap * (len(entries) - 1))
+        per_parent = remaining // max(1, len(entries) - 1)
         result = []
-        for index, label in enumerate(labels):
-            limit = last_width if index == len(labels) - 1 else min(140, per_parent)
+        for index, (label, target) in enumerate(entries):
+            limit = last_width if index == len(entries) - 1 else min(140, per_parent)
             visible = metrics.elidedText(label, Qt.TextElideMode.ElideMiddle, max(0, limit - 16))
-            result.append((visible, min(limit, metrics.horizontalAdvance(visible) + 16)))
+            result.append((visible, min(limit, metrics.horizontalAdvance(visible) + 16), target))
         return result, gap
+
+    def _visible_parts(self):
+        entries, gap = self._visible_entries()
+        return [(label, width) for label, width, _ in entries], gap
+
+    def _hit_chip(self, pos):
+        for idx, (rect, target) in enumerate(self._chip_rects):
+            if target is not None and rect.contains(pos):
+                return idx, target
+        return -1, None
+
+    def mouseMoveEvent(self, event):
+        idx, target = self._hit_chip(event.position())
+        self.setCursor(Qt.CursorShape.PointingHandCursor if target is not None else Qt.CursorShape.ArrowCursor)
+        if idx != self._hover_index:
+            self._hover_index = idx
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self._hover_index != -1:
+            self._hover_index = -1
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            _idx, target = self._hit_chip(event.position())
+            if target is not None:
+                self.sectionClicked.emit(target)
+                event.accept()
+                return
+        super().mousePressEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setClipRect(self.rect())
-        parts, gap = self._visible_parts()
+        entries, gap = self._visible_entries()
+        self._chip_rects = []
         x = 0
-        for index, (label, width) in enumerate(parts):
-            current = index == len(parts) - 1
+        for index, (label, width, target) in enumerate(entries):
+            current = index == len(entries) - 1
+            hovered = index == self._hover_index and target is not None
             rect = QRectF(x, 2, max(0, width - 1), max(0, self.height() - 4))
-            painter.setPen(QColor(COLOR_ACCENT if current else "#d9ddd8"))
+            self._chip_rects.append((rect, target))
+            painter.setPen(QColor(COLOR_ACCENT if (current or hovered) else "#d9ddd8"))
             painter.setBrush(QColor(COLOR_SELECTED if current else "#f0f2ef"))
             painter.drawRoundedRect(rect, 5, 5)
-            painter.setPen(QColor(COLOR_ACCENT if current else COLOR_TEXT))
+            painter.setPen(QColor(COLOR_ACCENT if (current or hovered) else COLOR_TEXT))
             painter.drawText(rect.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignCenter, label)
             x += width
             if not current:
@@ -172,13 +218,20 @@ class _BlockDelegate(QStyledItemDelegate):
         painter.save()
         painter.setClipRect(option.rect, Qt.ClipOperation.IntersectClip)
         rect = option.rect.adjusted(3, 3, -5, -3)
+        block = index.data(ROLE)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
             painter.setPen(QColor(COLOR_ACCENT))
             painter.setBrush(QColor(COLOR_SELECTED))
             painter.drawRoundedRect(rect, 6, 6)
         elif option.state & QStyle.StateFlag.State_MouseOver:
-            painter.fillRect(rect, QColor("#f6f6f4"))
+            painter.setPen(QColor("#e4e4df"))
+            painter.setBrush(QColor("#f6f6f4"))
+            painter.drawRoundedRect(rect, 6, 6)
+        elif block and block.kind in {"formula", "table", "format", "raw"}:
+            painter.setPen(QColor("#e8e8e4"))
+            painter.setBrush(QColor("#f9f9f7"))
+            painter.drawRoundedRect(rect, 6, 6)
         icon("grip-vertical", "#777d78", 14).paint(painter, rect.x() + 4, rect.y() + 14, 14, 14)
         doc = self._document(index, option.rect.width())
         painter.translate(rect.x() + 24, rect.y() + 10)
@@ -292,8 +345,6 @@ class StructureController(QObject):
         self._preview_identity = None
         self.local_preview = False
         self._console_refresh_pending = False
-        window.installEventFilter(self)
-        window.console_button.parentWidget().installEventFilter(self)
         self.page = QWidget()
         self.page.setObjectName("sourceStructurePage")
         layout = QVBoxLayout(self.page)
@@ -324,6 +375,7 @@ class StructureController(QObject):
         context_row = QHBoxLayout()
         context_row.setContentsMargins(14, 5, 10, 5)
         self.breadcrumb = StructureBreadcrumb()
+        self.breadcrumb.sectionClicked.connect(self._jump_to_offset)
         context_row.addWidget(self.breadcrumb, 1)
         self.edit_button = self._button("编辑内容", self.edit_selected)
         self.code_edit_button = self._button("编辑代码", self.show_selected_source)
@@ -335,7 +387,7 @@ class StructureController(QObject):
         self.add_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.add_button)
-        for name, kind in (("章节", "section"), ("小节", "subsection"), ("正文", "text"),
+        for name, kind in (("章节", "section"), ("小节", "subsection"), ("正文", "text"), ("局部格式", "format"),
                            ("公式", "formula"), ("图片…", "image"), ("表格…", "table"),
                            ("列表", "list"), ("自定义 LaTeX", "raw")):
             menu.addAction(name, lambda kind=kind: self.add_block(kind))
@@ -383,12 +435,9 @@ class StructureController(QObject):
         self._console_refresh_pending = False
         if self._closed.is_set() or not self.window.isVisible():
             return
-        main = self.window.console_button
-        visible = main.isVisibleTo(self.window) and main.visibleRegion().contains(main.rect())
-        # Qt can overflow the last toolbar action at large font scales. Keep
-        # one visible fallback, never a duplicate control in the wide layout.
-        fallback = bool(self.window.current_tab() and not self.window.block_mode_action.isChecked() and not visible)
-        self.window.bottom_collapse_button.setVisible(fallback)
+        # The task ribbon and system menu remain reachable at every width;
+        # a second console button would duplicate the explicit Check entry.
+        self.window.bottom_collapse_button.hide()
 
     @staticmethod
     def _button(text, callback, *, checkable=False):
@@ -408,20 +457,28 @@ class StructureController(QObject):
     def _install_preview_scope(self):
         panel = self.window.pdf_panel
         self.preview_header = QWidget()
+        self.preview_header.setObjectName("panelHeader")
         row = QHBoxLayout(self.preview_header)
-        row.setContentsMargins(12, 5, 8, 5)
+        row.setContentsMargins(12, 4, 8, 4)
         label = QLabel("PDF 预览")
-        label.setFont(ui_font(12))
+        label.setObjectName("pdfScopeTitle")
         row.addWidget(label, 1)
+        self._preview_header_layout = row
+        self.scope_controls = QWidget()
+        scope_row = QHBoxLayout(self.scope_controls)
+        scope_row.setContentsMargins(0, 0, 0, 0)
+        scope_row.setSpacing(2)
         self.local_button = self._button("当前块", lambda: self.set_local_preview(True), checkable=True)
         self.global_button = self._button("整篇", lambda: self.set_local_preview(False), checkable=True)
         with QSignalBlocker(self.global_button):
             self.global_button.setChecked(True)
         self.local_button.setToolTip("在当前整篇 PDF 中定位并聚焦所选块；不单独编译或改变导出。")
-        row.addWidget(self.local_button)
-        row.addWidget(self.global_button)
+        scope_row.addWidget(self.local_button)
+        scope_row.addWidget(self.global_button)
+        row.addWidget(self.scope_controls)
         panel.layout().insertWidget(0, self.preview_header)
         self.preview_header.hide()
+        panel.availabilityChanged.connect(lambda _available: self.sync_view())
 
     def current_changed(self, *_):
         if self._closed.is_set():
@@ -451,7 +508,23 @@ class StructureController(QObject):
         tab = self.window.current_tab()
         allowed = bool(tab and not self.window.block_mode_action.isChecked())
         self.mode_widget.setVisible(allowed)
-        self.preview_header.setVisible(allowed)
+        panel = self.window.pdf_panel
+        has_pdf_toolbar = bool(allowed and getattr(panel, "_has_pages", False) and hasattr(panel, "_scope_slot"))
+        if has_pdf_toolbar:
+            scope_parent = getattr(panel, "_scope_container", panel._toolbar)
+            if self.scope_controls.parentWidget() is not scope_parent:
+                panel._scope_slot.addWidget(self.scope_controls)
+            self.scope_controls.show()
+            self.preview_header.hide()
+            if hasattr(panel, "_update_toolbar_mode"):
+                panel._update_toolbar_mode()
+        else:
+            if self.scope_controls.parentWidget() is not self.preview_header:
+                self._preview_header_layout.addWidget(self.scope_controls)
+            self.scope_controls.setVisible(allowed)
+            self.preview_header.setVisible(allowed)
+            if hasattr(panel, "_update_toolbar_mode"):
+                panel._update_toolbar_mode()
         self.local_button.setEnabled(allowed and self.snapshot is not None and not self.snapshot.error)
         if self.active and allowed:
             self._tabs_row.addWidget(self.mode_widget)
@@ -475,6 +548,8 @@ class StructureController(QObject):
         with QSignalBlocker(self.structure_button), QSignalBlocker(self.code_button):
             self.structure_button.setChecked(self.active)
             self.code_button.setChecked(not self.active)
+        if hasattr(self.window, "formatting"):
+            self.window.formatting.refresh()
 
     def set_active(self, active: bool):
         if not active:
@@ -565,6 +640,8 @@ class StructureController(QObject):
         self.hint.setText(self.snapshot.error if self.snapshot and self.snapshot.error else
                           "正在编辑当前块；保存与编译沿用同一份文稿。" if editing else
                           "竖线连接同一章节内的内容。拖动排序或嵌套；双击编辑；Delete 删除。")
+        if hasattr(self.window, "formatting"):
+            self.window.formatting.refresh()
 
     def _populate(self):
         self._rendered_key = self._snapshot_key
@@ -602,22 +679,43 @@ class StructureController(QObject):
         item = self.tree.currentItem()
         return item.data(0, ROLE) if item else None
 
+    def _jump_to_offset(self, offset: int) -> None:
+        item = self._items.get(offset)
+        if item is None:
+            return
+        if self.local_editor.key is not None:
+            self.leave_local_editor()
+        self.tree.setCurrentItem(item)
+        self.tree.scrollToItem(item)
+
     def _selected(self):
         block = self.selected_block()
         tab = self.window.current_tab()
         filename = tab.path.name if tab and tab.path else "未命名文稿"
         parts = [filename]
+        targets: list[int | None] = [None]
         if block:
             self._selection_offset = block.start
             self.delete_button.setText("清空标题" if block.kind == "title" else "删除块")
-            item, sections = self.tree.currentItem(), []
-            while item:
-                entry = item.data(0, ROLE)
-                if entry.kind == "section":
-                    sections.insert(0, entry.title.replace("\n", " ") or "未命名章节")
-                item = item.parent()
-            parts.extend((*sections, LABELS[block.kind]))
-        self.breadcrumb.set_path(parts)
+            ancestry = breadcrumb_ancestry(self.snapshot, block.start) if self.snapshot else ()
+            if ancestry:
+                for title, start in ancestry:
+                    parts.append(title)
+                    targets.append(start if start != block.start else None)
+            else:
+                item, sections = self.tree.currentItem(), []
+                while item:
+                    entry = item.data(0, ROLE)
+                    if entry.kind == "section":
+                        sections.insert(0, (entry.title.replace("\n", " ") or "未命名章节", entry.start))
+                    item = item.parent()
+                for title, start in sections:
+                    parts.append(title)
+                    targets.append(start if start != block.start else None)
+            parts.append(LABELS[block.kind])
+            targets.append(None)
+        self.breadcrumb.set_path(parts, targets)
+        self.edit_button.setEnabled(block is not None and self._key() == self._snapshot_key)
         self.code_edit_button.setEnabled(block is not None)
         self.delete_button.setEnabled(block is not None and self._key() == self._snapshot_key)
         if self.local_preview and block and self.local_editor.key is None:
@@ -720,6 +818,8 @@ class StructureController(QObject):
             source = self._current_source()
             self.set_local_preview(True)
             self.local_editor.bind(source, block, self._key())
+            if block.kind == "format":
+                self.window.formatting.load_block(block)
             self.content_stack.setCurrentWidget(self.local_editor)
             self.local_editor.inputs.currentWidget().setFocus()
             self._enable_edits()
@@ -755,7 +855,8 @@ class StructureController(QObject):
             selected = self.selected_block()
             position = selected.end if selected and selected.kind != "title" else self.snapshot.body_end
             snippets = {"section": "\\section{新章节}\n", "subsection": "\\subsection{新小节}\n",
-                        "text": "在这里写正文。\n", "formula": "\\[\nE = mc^2\n\\]\n",
+                        "text": "在这里写正文。\n", "format": "{\\normalfont\\rmfamily\\normalsize 在这里写内容。}\n",
+                        "formula": "\\[\nE = mc^2\n\\]\n",
                         "list": "\\begin{itemize}\n\\item 列表内容\n\\end{itemize}\n",
                         "raw": "% 自定义 LaTeX\n"}
             if kind in {"image", "table"}:

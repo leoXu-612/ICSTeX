@@ -59,6 +59,8 @@ class WordCountView(QWidget):
         self.category_bars: dict[str, QProgressBar] = {}
         self.category_values: dict[str, QLabel] = {}
         self.last_mode_label: str | None = None
+        self.mode_badge = QLabel("")
+        self.mode_badge.setObjectName("panelHint")
         self.meta_label = QLabel("未选择文档")
         self.meta_label.setObjectName("wordCountMeta")
         self.meta_label.setWordWrap(True)
@@ -67,32 +69,33 @@ class WordCountView(QWidget):
         self.preview_browser = QTextBrowser()
         self.preview_browser.setObjectName("wordHighlightPreview")
         self.preview_browser.setOpenExternalLinks(False)
-        self.preview_browser.setMinimumHeight(170)
+        self.preview_browser.setMinimumHeight(150)
         self._build()
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(8)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
         title = QLabel("字数统计")
         title.setObjectName("panelTitle")
         header.addWidget(title)
+        header.addWidget(self.mode_badge)
         header.addStretch()
         header.addWidget(self.refresh_button)
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        for column in range(3):
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        for column in range(len(STATS)):
             grid.setColumnStretch(column, 1)
-        for row in range(2):
-            grid.setRowMinimumHeight(row, 68)
+        grid.setRowMinimumHeight(0, 56)
         for index, (key, label_text) in enumerate(STATS):
-            grid.addWidget(self._make_stat(key, label_text), index // 3, index % 3)
+            grid.addWidget(self._make_stat(key, label_text), 0, index)
 
         layout.addLayout(header)
         layout.addLayout(grid)
@@ -104,18 +107,18 @@ class WordCountView(QWidget):
     def _make_stat(self, key: str, label: str) -> QWidget:
         container = QWidget()
         container.setObjectName("wordStat")
-        container.setMinimumHeight(68)
+        container.setProperty("primary", key == "effective")
+        container.setMinimumHeight(56)
         container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(3)
+        layout.setContentsMargins(9, 6, 9, 6)
+        layout.setSpacing(2)
 
         title = QLabel(label)
         title.setObjectName("wordStatLabel")
-        title.setMinimumHeight(16)
+        title.setMinimumHeight(14)
         value = QLabel("-")
         value.setObjectName("wordStatValue")
-        value.setMinimumWidth(72)
         value.setMinimumHeight(28)
         value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -220,6 +223,7 @@ class WordCountView(QWidget):
         note = "有效正文不包含标题、图表说明、脚注、公式和数字；具体提交口径仍以课程要求为准。"
         mode = self._mode_label(result)
         self.last_mode_label = mode
+        self.mode_badge.setText(f"{mode} · {state}")
         warnings = " ".join(result.warnings)
         warning_text = f" {warnings}" if warnings else ""
         self.meta_label.setText(f"统计模式：{mode} | {state} | {document_name}。{note}{warning_text}")
@@ -233,6 +237,7 @@ class WordCountView(QWidget):
             bar.setValue(0)
             self.category_values[key].setText("-")
         self.last_mode_label = None
+        self.mode_badge.setText("")
         self.meta_label.setText(message)
         self.preview_browser.setHtml(self._empty_preview_html(message))
 

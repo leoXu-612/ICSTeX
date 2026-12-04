@@ -11,6 +11,22 @@ import app.core.word_count as word_count
 
 
 class VisualSegmentAccumulationTests(TestCase):
+    def test_local_format_scope_does_not_count_font_or_color_parameters(self):
+        from app.core.format_block import scoped_text
+        formatted, _ = scoped_text("Two words", "mono", "large", "AABBCC")
+        result = count_text(r"\begin{document}" + formatted + r"\end{document}",
+                            toolchain=LaTeXToolchain(None, None))
+        self.assertEqual(result.effective_words, 2)
+        self.assertEqual("".join(part.text for part in result.visual_segments).strip(), "Two words")
+
+    def test_text_formats_keep_words_and_color_parameters_are_not_content(self):
+        for middle in (r"\textcolor[HTML]{AABBCC}{op}", r"\uline{op}", r"\sout{op}", r"\textsf{op}"):
+            with self.subTest(middle=middle):
+                result = count_text(r"\begin{document}co" + middle + r"erate\end{document}",
+                                    toolchain=LaTeXToolchain(None, None))
+                self.assertEqual(result.effective_words, 1)
+                self.assertEqual("".join(part.text for part in result.visual_segments), "cooperate")
+
     def test_constructs_only_final_visual_segments_for_a_long_paragraph(self):
         text = "\\begin{document}" + "ordinary word " * 2000 + "\\end{document}"
         with patch("app.core.word_count.WordCountSegment", wraps=word_count.WordCountSegment) as construct:

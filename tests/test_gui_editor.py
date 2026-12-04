@@ -216,6 +216,155 @@ class SourceIdleCompositionTests(TestCase):
             "remaining_ms": timer.remainingTime(), "conflict": self.tab.external_conflict,
         })
 
+    def test_interactive_preview_menu_persists_without_authorizing_a_build(self):
+        window = self.window
+        action = window.interactive_preview_action
+        self.assertFalse(action.isChecked())
+        with patch.object(window.pdf_panel, "set_interactive_preview",
+                          wraps=window.pdf_panel.set_interactive_preview) as viewer:
+            action.trigger()
+            viewer.assert_called_once_with(True)
+        self.assertTrue(window.app_settings.load_preferences().interactive_preview)
+        self.assertFalse(window.compile_authorized_roots)
+        self.assertIsNone(window.compile._interactive_manager)
+        with patch("app.gui.preferences_controller.SettingsDialog") as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.values.return_value = replace(window.preferences, interactive_preview=False)
+            window.show_settings_dialog()
+        self.assertTrue(window.preferences.interactive_preview)
+        reopened = MainWindow(settings_store=window.app_settings)
+        try:
+            self.assertTrue(reopened.interactive_preview_action.isChecked())
+            reopened.interactive_preview_action.trigger()
+            self.assertFalse(reopened.app_settings.load_preferences().interactive_preview)
+        finally:
+            reopened.close()
+
+    def test_interactive_preview_merges_edits_across_tabs_of_one_root(self):
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        child = self.root / "child.tex"
+        child.write_text("% !TeX root = main.tex\nChild\n", encoding="utf-8")
+        with patch.object(manager, "prewarm_preview") as prepare, patch.object(manager, "compile_async") as launch:
+            window.interactive_preview_action.trigger()
+            window.auto_compile_action.setChecked(True)
+            prepare.assert_not_called()
+            window.compile_authorized_roots.add(manager.root_file)
+            self.editor.insertPlainText("first")
+            self.assertTrue(prepare.called)
+            window.open_file(child)
+            other = window.current_tab()
+            other.manager = manager
+            for letter in "latest":
+                other.editor.insertPlainText(letter)
+            # Deliver the earlier tab's timeout while the later edit is still pending.
+            self.assertTrue(window.flush_pending_save(self.tab))
+            launch.assert_not_called()
+            self.assertTrue(wait_until(lambda: launch.call_count and not other.dirty))
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+            self.assertEqual(self.source.read_text(), self.editor.toPlainText())
+            self.assertEqual(child.read_text(), other.editor.toPlainText())
+            self.assertFalse(other.save_timer.isActive())
+            self.assertFalse(self.tab.save_timer.isActive())
+            window.auto_compile_action.setChecked(False)
+            self.assertIsNone(window.compile._interactive_manager)
+
+    def test_close_confirmation_blocks_timer_and_root_flush_then_restores_on_cancel(self):
+        from PySide6.QtTest import QTest
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        window.compile_authorized_roots.add(manager.root_file)
+        window.auto_compile_action.setChecked(True)
+        window.interactive_preview_action.trigger()
+        self.editor.insertPlainText("pending")
+        self.assertTrue(self.tab.save_timer.isActive())
+        outcomes = []
+
+        def decide(tab):
+            QTest.qWait(300)  # Process timers just like the nested QMessageBox event loop.
+            outcomes.append((self.source.read_text(), window.flush_pending_save(tab), tab.save_timer.isActive()))
+            return QMessageBox.StandardButton.Cancel
+
+        with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=decide):
+            self.assertFalse(window.close())
+        self.assertEqual(outcomes, [(self.original, False, False)])
+        self.assertTrue(self.tab.save_timer.isActive())
+        self.assertTrue(self.tab.pending_compile_after_save)
+        with patch.object(manager, "compile_async") as launch:
+            self.assertTrue(wait_until(lambda: launch.call_count == 1))
+        self.assertEqual(self.source.read_text(), self.editor.toPlainText())
+
+    def test_discard_last_dirty_sibling_keeps_saved_root_preview_request(self):
+        from PySide6.QtTest import QTest
+        window = self.window
+        manager = window.create_compile_manager(self.source)
+        self.tab.manager = manager
+        window.compile_authorized_roots.add(manager.root_file)
+        window.auto_compile_action.setChecked(True)
+        window.interactive_preview_action.trigger()
+        child = self.root / "child.tex"
+        child.write_text("original child", encoding="utf-8")
+        with patch.object(manager, "compile_async") as launch:
+            self.editor.insertPlainText("keep")
+            window.open_file(child)
+            other = window.current_tab()
+            other.manager = manager
+            other.editor.insertPlainText("discard")
+            self.assertTrue(window.flush_pending_save(self.tab))
+            launch.assert_not_called()
+
+            def discard(tab):
+                QTest.qWait(300)
+                self.assertFalse(window.flush_pending_save(tab))
+                return QMessageBox.StandardButton.Discard
+
+            with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=discard):
+                window.close_tab(window.editor_tabs.currentIndex())
+            self.assertEqual(child.read_text(), "original child")
+            self.assertTrue(wait_until(lambda: launch.call_count))
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+
+    def test_window_cancel_resumes_remaining_draft_but_honors_earlier_discard(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "main.tex", root / "child.tex"
+            original = "\\documentclass{article}\n\\input{child}\n"
+            first.write_text(original)
+            second.write_text("Second")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.open_file(first)
+                a = window.current_tab()
+                window.open_file(second)
+                b = window.current_tab()
+                manager = window.create_compile_manager(first)
+                a.manager = b.manager = manager
+                window.compile_authorized_roots.add(manager.root_file)
+                window.auto_compile_action.setChecked(True)
+                window.interactive_preview_action.trigger()
+                window.editor_tabs.setCurrentWidget(a.editor)
+                a.editor.insertPlainText("discard this")
+                window.editor_tabs.setCurrentWidget(b.editor)
+                b.editor.insertPlainText("keep this")
+                decisions = [QMessageBox.StandardButton.Discard, QMessageBox.StandardButton.Cancel]
+                with patch.object(manager, "compile_async") as launch:
+                    with patch.object(window.tab_manager, "_ask_unsaved_choice", side_effect=decisions):
+                        self.assertFalse(window.close())
+                    self.assertEqual(window.editor_tabs.count(), 2)
+                    self.assertTrue(wait_until(lambda: launch.call_count))
+                    launch.assert_called_once_with(BuildPurpose.PREVIEW)
+                self.assertEqual(second.read_text(), b.editor.toPlainText())
+                self.assertEqual(a.editor.toPlainText(), original)
+                self.assertEqual(first.read_text(), original)
+                self.assertFalse(a.dirty)
+                self.assertFalse(a.save_timer.isActive())
+            finally:
+                for tab in window.tabs.values():
+                    tab.dirty = tab.modified = False
+                window.close()
+
     def test_candidate_and_cancel_do_not_write_compile_or_invalidate_source(self):
         from app.core.text_encoding import write_latex_text_atomic
         self.window.auto_compile_action.setChecked(True)
@@ -449,14 +598,14 @@ class ReadOnlyNavigationShortcutTests(TestCase):
             self.window.run_project_search("navigationneedle", False, False)
             table, row, target, line = self.window.search_panel.table, 0, self.child, 3
         elif name == "diagnostics":
-            self.window.bottom_tabs.setCurrentWidget(self.window.diagnostic_panel)
+            self.window.source_panels.set_console(True, page=self.window.diagnostic_panel)
             self.window.diagnostic_panel.set_diagnostics([
                 Diagnostic("info", "First", "Synthetic", self.main, 3),
                 Diagnostic("info", "Second", "Synthetic", self.child, 3),
             ])
             table, row, target, line = self.window.diagnostic_panel.table, 1, self.child, 3
         else:
-            self.window.bottom_tabs.setCurrentWidget(self.window.error_table)
+            self.window.source_panels.set_console(True, page=self.window.error_table)
             self.window.compile.show_errors(CompileResult(
                 root_file=self.main, output_dir=self.root / "not-built",
                 pdf_file=self.root / "not-built/main.pdf", log_file=self.root / "not-built/main.log",
@@ -2689,6 +2838,96 @@ class GuiEditorTests(TestCase):
             self.assertEqual(tree_root, root)
             window.close()
 
+    def test_switching_uncompiled_child_restores_its_scope_and_root_without_compiling(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first", root / "second"
+            (first / "chapters").mkdir(parents=True)
+            second.mkdir()
+            main, child, other = first / "main.tex", first / "chapters/body.tex", second / "main.tex"
+            main.write_text("\\documentclass{article}\n\\input{chapters/body}\n", encoding="utf-8")
+            child.write_text("% !TEX root = ../main.tex\nChild\n", encoding="utf-8")
+            other.write_text("Other\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(first)
+                window.open_file(child)
+                tab = window.current_tab()
+                tab.editor.moveCursor(QTextCursor.MoveOperation.End)
+                cursor = tab.editor.textCursor().position()
+                with patch.object(window, "create_compile_manager") as create:
+                    window.open_recent_file(other)
+                    window.editor_tabs.setCurrentWidget(tab.editor)
+                    self.assertEqual(window.selected_project_scope, first)
+                    self.assertEqual(Path(window.model.filePath(window.tree.rootIndex())), first)
+                    self.assertEqual(window._compile_root_for_tab(tab), main)
+                    self.assertEqual(tab.editor.textCursor().position(), cursor)
+                    self.assertIsNone(tab.manager)
+                    # Reopening the already active tab must also restore the
+                    # context cleared by the recent-file entry point.
+                    window.open_recent_file(child)
+                    self.assertEqual(window.selected_project_scope, first)
+                    create.assert_not_called()
+                self.assertEqual(child.read_text(encoding="utf-8"), "% !TEX root = ../main.tex\nChild\n")
+            finally:
+                window.close()
+
+    def test_scope_restore_preserves_nested_project_choice_and_cannot_adopt_foreign_target(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, nested, outside = root / "project", root / "project/nested", root / "outside.tex"
+            nested.mkdir(parents=True)
+            main, child = project / "main.tex", nested / "draft.tex"
+            for file in (main, child, outside):
+                file.write_text("Independent source\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(project)
+                window.open_file(main)
+                first = window.current_tab()
+                window.project_files.set_project_root(nested)
+                window.open_file(child)
+                second = window.current_tab()
+                window.editor_tabs.setCurrentWidget(first.editor)
+                self.assertEqual(window.selected_project_scope, project)
+                window.editor_tabs.setCurrentWidget(second.editor)
+                self.assertEqual(window.selected_project_scope, nested)
+                # Lower-level opens used by diagnostics cannot authorize a
+                # project change for a newly encountered external path.
+                window.open_file(outside)
+                self.assertEqual(window.selected_project_scope, nested)
+                self.assertIsNone(window.current_tab().project_scope)
+            finally:
+                window.close()
+
+    def test_save_as_rebinds_scope_only_after_success_and_preserves_original(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first", root / "second"
+            first.mkdir()
+            second.mkdir()
+            source, destination = first / "main.tex", second / "main.tex"
+            source.write_text("Saved source\n", encoding="utf-8")
+            window = MainWindow(settings_store=isolated_settings())
+            try:
+                window.project_files.set_project_root(first)
+                window.open_file(source)
+                tab = window.current_tab()
+                with (patch("app.gui.document_lifecycle.write_latex_text_atomic", side_effect=OSError("fixture")),
+                      patch.object(QMessageBox, "warning")):
+                    self.assertFalse(window._save_tab(tab, destination))
+                self.assertEqual(tab.project_scope, first)
+                self.assertEqual(window.selected_project_scope, first)
+                with patch("app.core.compiler.CompileManager.compile_async") as compile_async:
+                    self.assertTrue(window._save_tab(tab, destination))
+                    self.assertEqual(tab.project_scope, second)
+                    self.assertEqual(window.selected_project_scope, second)
+                    self.assertEqual(tab.manager.project_scope, second)
+                    compile_async.assert_not_called()
+                self.assertEqual(source.read_bytes(), destination.read_bytes())
+            finally:
+                window.close()
+
     def test_dropped_tex_opens_tab_without_changing_project_root(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -3060,17 +3299,16 @@ class GuiEditorTests(TestCase):
         self.assertEqual(window.error_table.columnCount(), 3)
         self.assertEqual(window.engine_selector.count(), 4)
         self.assertEqual(window.current_engine, LaTeXEngine.AUTO)
-        self.assertEqual(window.sidebar_tabs.count(), 9)
+        self.assertEqual(window.sidebar_tabs.count(), 8)
         self.assertIsInstance(window.toolbox_navigation, ToolboxNavigation)
         self.assertEqual(window.sidebar_tabs.tabText(0), "文件")
         self.assertEqual(window.sidebar_tabs.tabText(1), "大纲")
         self.assertEqual(window.sidebar_tabs.tabText(2), "项目搜索")
-        self.assertEqual(window.sidebar_tabs.tabText(3), "图片")
+        self.assertEqual(window.sidebar_tabs.tabText(3), "资源")
         self.assertEqual(window.sidebar_tabs.tabText(4), "历史")
-        self.assertEqual(window.sidebar_tabs.tabText(5), "插入")
-        self.assertEqual(window.sidebar_tabs.tabText(6), "模板")
-        self.assertEqual(window.sidebar_tabs.tabText(7), "引用")
-        self.assertEqual(window.sidebar_tabs.tabText(8), "标签")
+        self.assertEqual(window.sidebar_tabs.tabText(5), "引用")
+        self.assertEqual(window.sidebar_tabs.tabText(6), "标签")
+        self.assertEqual(window.sidebar_tabs.tabText(7), "日志")
         self.assertTrue(window.toolbox_navigation.navigationButton(0).isChecked())
         self.assertEqual(window.toolbox_navigation.navigationButton(0).toolTip(), "项目文件")
         self.assertEqual(Path(window.model.filePath(window.tree.rootIndex())), Path.home())
@@ -5594,6 +5832,8 @@ class GuiPdfStateTests(TestCase):
         self.assertFalse(panel.fix_button.isEnabled())
         self.assertIsNone(panel.diagnostics[0].file)
         self.assertIsNone(panel.diagnostics[0].line)
+        self.assertTrue(self.window.bottom_tabs.isHidden())
+        self.window.source_panels.set_console(True, page=panel)
         self.assertIs(self.window.bottom_tabs.currentWidget(), panel)
         # The menu remains available to open M5's review, not to publish an old PDF.
         self.assertNotEqual(self.window.pdf_state.record_for(manager.root_file).freshness, PdfFreshness.CURRENT)
@@ -6779,3 +7019,142 @@ class FormulaComposerTests(TestCase):
         self.assertIn("compile requested=1", text)
         self.assertIn("started=1", text)
         dialog.close()
+
+
+class OfflineReferenceHistoryTests(TestCase):
+    def setUp(self):
+        app()
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.source = self.root / 'main.tex'
+        self.source.write_text('Original\n')
+        self.window = MainWindow(settings_store=isolated_settings())
+        self.window.save_debounce_ms = 60000
+        self.window.auto_compile_action.setChecked(False)
+        self.editor = self.window._make_editor(self.source.read_text())
+        self.tab = EditorTab(editor=self.editor, path=self.source)
+        self.window._add_tab(self.tab, self.source.name)
+        self.addCleanup(self.cleanup_window)
+
+    def cleanup_window(self):
+        for tab in self.window.tabs.values():
+            if tab.save_timer:
+                tab.save_timer.stop()
+            tab.modified = tab.dirty = False
+        self.window.close()
+        QApplication.processEvents()
+
+    def test_search_metadata_filters_rows_and_inserts_key_from_title_cell(self):
+        panel = self.window.references_panel
+        panel.set_references(['A', 'B'], library_path=self.root / 'references.bib', bib_text=
+            '@book{A,title={Quantum Study},author={Xu},year=2026}\n@book{B,title={Other}}')
+        emitted = []
+        # Disconnect insertion so this panel-level test cannot alter the editor.
+        panel.citeRequested.disconnect()
+        panel.citeRequested.connect(emitted.append)
+        before = self.editor.toPlainText()
+        panel.search_edit.setText('quantum XU 2026')
+        self.assertEqual(panel.table.rowCount(), 1)
+        panel.table.setCurrentCell(0, 1)
+        panel.insert_button.click()
+        self.assertEqual(emitted, ['A'])
+        self.assertTrue(panel.reference_detail.isReadOnly())
+        self.assertIn('Quantum Study', panel.reference_detail.toPlainText())
+        panel.search_edit.setText('not found')
+        self.assertEqual(panel.table.rowCount(), 0)
+        self.assertFalse(panel.insert_button.isEnabled())
+        panel.insert_button.click()
+        self.assertEqual(emitted, ['A'])
+        panel.search_edit.clear()
+        self.assertEqual(panel.table.rowCount(), 2)
+        self.assertEqual(self.editor.toPlainText(), before)
+
+    def test_project_library_uses_declared_files_and_unsaved_bib_then_invalidates(self):
+        self.editor.setPlainText('\\bibliography{one,two}\n\\cite{B}\n')
+        (self.root / 'one.bib').write_text('@book{A,title={First}}')
+        second = self.root / 'two.bib'
+        second.write_text('@book{B,title={Disk}}')
+        bib_editor = self.window._make_editor('@book{B,title={Draft Title},author={Lee}}')
+        bib_tab = EditorTab(editor=bib_editor, path=second)
+        self.window._add_tab(bib_tab, second.name)
+        self.window.editor_tabs.setCurrentWidget(self.editor)
+        before = {p: p.read_bytes() for p in (self.source, self.root / 'one.bib', second)}
+        panel = self.window.references_panel
+        with patch.object(self.window, 'compile_current') as compile_mock:
+            panel.load_button.click()
+            self.assertTrue(wait_until(lambda: self.window.citations._report is not None))
+            self.assertEqual(panel.reference_tabs.currentIndex(), 0)
+            panel.search_edit.setText('draft lee')
+            self.assertEqual(panel.table.rowCount(), 1)
+            self.assertEqual(panel.table.item(0, 0).text(), 'B')
+            self.assertIn('项目文献', panel.status_label.text())
+            self.assertIn('two.bib', panel.table.item(0, 4).text())
+            self.window.refresh_project_panels()
+            self.assertIn('two.bib', panel.library_path.text())
+            self.editor.insertPlainText('changed')
+            self.window.citations.invalidate()
+            self.assertEqual(panel.table.rowCount(), 0)
+            self.assertIn('快捷库', panel.status_label.text())
+            compile_mock.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertEqual(second.read_text(), '@book{B,title={Disk}}')
+
+    def test_history_preview_is_read_only_preserves_draft_view_undo_and_save_timer(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Old\n', 'saved')
+        self.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.editor.insertPlainText('Unsaved\n')
+        before = (self.editor.toPlainText(), self.editor.textCursor().position(),
+                  self.editor.document().revision(), self.editor.document().isUndoAvailable(),
+                  self.editor.verticalScrollBar().value())
+        self.tab.save_timer.start(60000)
+        def inspect(dialog):
+            self.assertIsInstance(dialog, HistoryDiffDialog)
+            self.assertTrue(dialog.diff_view.isReadOnly())
+            self.assertIn('-Old', dialog.diff_view.toPlainText())
+            self.assertIn('+Unsaved', dialog.diff_view.toPlainText())
+            self.assertFalse(self.tab.save_timer.isActive())
+            return QDialog.DialogCode.Rejected
+        self.window.refresh_project_panels()
+        self.window.history_panel.table.selectRow(0)
+        with patch.object(HistoryDiffDialog, 'exec', inspect), patch.object(self.window, 'compile_current') as compile_mock:
+            self.window.history_panel.compare_button.click()
+            compile_mock.assert_not_called()
+        self.assertEqual((self.editor.toPlainText(), self.editor.textCursor().position(),
+                          self.editor.document().revision(), self.editor.document().isUndoAvailable(),
+                          self.editor.verticalScrollBar().value()), before)
+        self.assertEqual(self.source.read_text(), 'Original\n')
+        self.assertTrue(self.tab.save_timer.isActive())
+
+    def test_history_preview_rejects_tampered_and_foreign_snapshots(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Old\n', 'saved')
+        snapshot.snapshot_path.write_text('Tampered')
+        other = self.root / 'other.tex'
+        other.write_text('other')
+        foreign = create_snapshot(other, 'other history', 'saved')
+        with patch.object(HistoryDiffDialog, 'exec') as dialog, patch('app.gui.project_panel_controller.QMessageBox.warning') as warning:
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+            self.window.project_panels.preview_history_snapshot(str(foreign.snapshot_path))
+            self.assertEqual(warning.call_count, 2)
+            dialog.assert_not_called()
+        self.assertEqual(self.editor.toPlainText(), 'Original\n')
+        self.assertEqual(self.source.read_text(), 'Original\n')
+
+
+    def test_history_empty_and_oversized_preview_never_restore_or_write(self):
+        from app.gui.history_diff_dialog import HistoryDiffDialog
+        snapshot = create_snapshot(self.source, 'Original\n', 'saved')
+        def inspect(dialog):
+            self.assertIn("相同", dialog.diff_view.toPlainText())
+            return QDialog.DialogCode.Rejected
+        with patch.object(HistoryDiffDialog, 'exec', inspect):
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+        self.editor.setPlainText('a' * 300000)
+        with patch.object(HistoryDiffDialog, 'exec') as dialog, patch('app.gui.project_panel_controller.QMessageBox.warning') as warning:
+            self.window.project_panels.preview_history_snapshot(str(snapshot.snapshot_path))
+            warning.assert_called_once()
+            dialog.assert_not_called()
+        self.assertEqual(self.source.read_text(), 'Original\n')
+        self.assertEqual(self.editor.toPlainText(), 'a' * 300000)

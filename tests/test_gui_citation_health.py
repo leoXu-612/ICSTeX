@@ -146,7 +146,7 @@ class CitationHealthGuiTests(TestCase):
     def test_read_only_health_table_tabs_to_detail_and_location(self):
         self.window.show()
         self.window.set_toolbox_visible(True)
-        self.window.sidebar_tabs.setCurrentIndex(7)
+        self.window.sidebar_tabs.setCurrentIndex(5)
         report = self.inspect()
         panel = self.window.references_panel
         missing = next(i for i, item in enumerate(report.items) if item.rule == "citation_missing")
@@ -177,7 +177,7 @@ class CitationHealthGuiTests(TestCase):
     def test_read_only_library_table_tabs_to_insert_and_refresh(self):
         self.window.show()
         self.window.set_toolbox_visible(True)
-        self.window.sidebar_tabs.setCurrentIndex(7)
+        self.window.sidebar_tabs.setCurrentIndex(5)
         panel = self.window.references_panel
         panel.set_references(["Known", "Unused"])
         panel.table.setCurrentCell(0, 0)
@@ -190,7 +190,14 @@ class CitationHealthGuiTests(TestCase):
         QTest.keyClick(panel.table, Qt.Key.Key_Backtab)
         self.assertIs(self.app.focusWidget(), panel.library_path)
         QTest.keyClick(panel.library_path, Qt.Key.Key_Backtab)
+        self.assertIs(self.app.focusWidget(), panel.search_edit)
+        QTest.keyClick(panel.search_edit, Qt.Key.Key_Backtab)
+        self.assertIs(self.app.focusWidget(), panel.load_button)
+        QTest.keyClick(panel.load_button, Qt.Key.Key_Backtab)
         self.assertIs(self.app.focusWidget(), panel.refresh_button)
+        panel.insert_button.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(panel.insert_button, Qt.Key.Key_Tab)
+        self.assertIs(self.app.focusWidget(), panel.reference_detail)
 
     def test_external_change_and_navigation_recheck_reject_stale_line(self):
         self.wait_for(lambda: not self.window.dependencies.is_busy)

@@ -164,6 +164,95 @@ class GuiPreviewPipelineTests(TestCase):
                 self.assertEqual(record.last_successful_revision, record.source_revision)
                 self.assertEqual(tab.editor.textCursor().position(), cursor)
 
+    def test_delayed_preview_check_cannot_clear_newer_compile_diagnostics(self):
+        tab = self._add_document()
+        root = tab.manager.root_file
+        self._finish_success(tab, BuildPurpose.PREVIEW, 31)
+        revision = self.window.pdf_state.record_for(root).source_revision
+        with patch.object(self.window, "run_project_check") as check:
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            check.assert_called_once_with([], switch_to_panel=False)
+            self.window.pdf_state.begin_build(root, 32)
+            self.window.pdf_state.finish_build(root, 32, CompileOutcome.LATEX_ERROR)
+            self.assertEqual(self.window.displayed_pdfs[root].build_id, 31)
+            self.window.compile._check_displayed_preview(root, revision, 31)
+            self.assertEqual(check.call_count, 1)
+
+    def test_display_pins_preview_and_releases_it_after_switch_or_clear(self):
+        tab = self._add_document()
+        released = []
+        def pin(path):
+            return lambda: released.append(path)
+
+        with patch.object(tab.manager, "retain_preview_pdf", side_effect=pin):
+            first = self._finish_success(tab, BuildPurpose.PREVIEW, 31)
+            self.assertEqual(released, [])
+            self._finish_success(tab, BuildPurpose.FINAL, 32)
+            self.assertEqual(released, [first])
+            self.window._mark_source_edited(tab)
+            second = self._finish_success(tab, BuildPurpose.PREVIEW, 33)
+            self.assertEqual(released, [first])
+            self.window.pdf_panel.clear_pdf()
+            self.assertEqual(released, [first, second])
+
+    def test_unsaved_manager_binding_on_child_still_stops_and_cleans_its_root(self):
+        tab = self._add_document("\\documentclass{article}\n\\input{chapters/one}\n")
+        manager = tab.manager
+        self.window.project_files.set_project_root(self.directory)
+        child = self.directory / "chapters" / "one.tex"
+        child.parent.mkdir()
+        child.write_text("% !TeX root = ../main.tex\nChapter\n", encoding="utf-8")
+        self.window.open_file(child)
+        self.assertIsNone(self.window.current_tab().manager)
+        self.assertEqual(self.window._compile_root_for_tab(self.window.current_tab()), manager.root_file)
+        with patch.object(manager, "stop_current", return_value=True) as stop:
+            self.window.compile.stop_current()
+        stop.assert_called_once()
+        manager.output_dir.mkdir(exist_ok=True)
+        (manager.output_dir / "main.aux").touch()
+        self.assertTrue(self.window.compile.clean_build_cache())
+        self.assertFalse(manager.output_dir.exists())
+
+    def test_clean_cache_preserves_another_windows_live_root(self):
+        tab = self._add_document()
+        manager = tab.manager
+        peer = MainWindow(settings_store=self.window.app_settings)
+        try:
+            peer.open_file(tab.path)
+            peer.current_tab().manager = peer.create_compile_manager(tab.path)
+            manager.output_dir.mkdir(exist_ok=True)
+            marker = manager.output_dir / "main.aux"
+            marker.write_text("previous", encoding="utf-8")
+            with patch.object(QMessageBox, "warning"):
+                self.assertFalse(self.window.compile.clean_build_cache())
+            self.assertEqual(marker.read_text(), "previous")
+        finally:
+            peer.close()
+
+    def test_deferred_root_preview_survives_closing_the_original_editor(self):
+        from unittest.mock import PropertyMock
+        window = self.window
+        tab = self._add_document("\\documentclass{article}\n\\input{child}\n")
+        root, manager = tab.path, tab.manager
+        child = self.directory / "child.tex"
+        child.write_text("% !TeX root = main.tex\nChapter\n")
+        window.open_file(child)
+        sibling = window.current_tab()
+        sibling.manager = manager
+        window.compile_authorized_roots.add(root)
+        window.auto_compile_action.setChecked(True)
+        with patch.object(manager, "compile_async") as launch, \
+                patch.object(type(window.dependencies), "memberships_current", new_callable=PropertyMock) as ready:
+            ready.return_value = False
+            window.compile.compile_for_root(root, BuildPurpose.PREVIEW, reason="编辑器空闲", immediate=True)
+            self.assertIn(root, window.compile._deferred_dependencies)
+            window.close_tab(window.editor_tabs.indexOf(tab.editor))
+            self.assertIs(window.current_tab(), sibling)
+            launch.assert_not_called()
+            ready.return_value = True
+            window.compile.resume_dependencies()
+            launch.assert_called_once_with(BuildPurpose.PREVIEW)
+
     def test_failed_final_preserves_immediate_statistics_request_and_stale_pdf(self):
         tab = self._add_document()
         pdf = self._finish_success(tab, BuildPurpose.FINAL, 1)
@@ -279,6 +368,61 @@ class GuiPreviewPipelineTests(TestCase):
             self.window.sync_pdf_to_source(1, 10.0, 20.0)
         self.assertEqual(query.call_args.args[0], final_pdf)
         open_file.assert_called_once_with(root, 1)
+
+    def test_both_sync_directions_keep_displayed_project_after_switching_projects(self):
+        first, second = self.directory / "first", self.directory / "second"
+        first.mkdir()
+        second.mkdir()
+        source, other = first / "main.tex", second / "main.tex"
+        source.write_text("First project\nTarget line\n", encoding="utf-8")
+        other.write_text("Second project\n", encoding="utf-8")
+        self.window.project_files.set_project_root(first)
+        self.window.open_file(source)
+        tab = self.window.current_tab()
+        tab.manager = self.window.create_compile_manager(source)
+        self.window.toolchain = replace(self.window.toolchain, synctex="synctex")
+        for build, purpose in enumerate((BuildPurpose.PREVIEW, BuildPurpose.FINAL), 1):
+            with self.subTest(purpose=purpose):
+                pdf = self._finish_success(tab, purpose, build)
+                self.window.open_recent_file(other)
+                self.assertEqual(self.window.selected_project_scope, second)
+                self.window.editor_tabs.setCurrentWidget(tab.editor)
+                self.assertEqual(self.window.pdf_panel.current_pdf, pdf)
+                self.assertIsNotNone(self.window._current_synctex_pdf())
+                with (patch("app.gui.main_window.source_to_pdf",
+                            return_value=SyncPosition(source, 1, page=1, x=20, y=30)) as query,
+                      patch.object(self.window.pdf_panel, "jump_to_pdf_position") as jump,
+                      patch.object(tab.manager, "compile_async") as compile_async):
+                    self.window.sync_current_source_to_pdf()
+                    self.assertTrue(_wait_until(lambda: jump.called), self.window.statusBar().currentMessage())
+                    query.assert_called_once_with(source, 1, pdf, self.window.toolchain)
+                    compile_async.assert_not_called()
+                with (patch("app.gui.main_window.pdf_to_source", return_value=SyncPosition(source, 2)),
+                      patch.object(self.window, "open_file") as open_file):
+                    self.window.sync_pdf_to_source(1, 20, 30)
+                    open_file.assert_called_once_with(source, 2)
+                self.assertEqual(source.read_text(encoding="utf-8"), "First project\nTarget line\n")
+
+    def test_reverse_sync_rejects_other_project_even_when_sidebar_selects_it(self):
+        first, second = self.directory / "first", self.directory / "second"
+        first.mkdir()
+        second.mkdir()
+        source, other = first / "main.tex", second / "main.tex"
+        source.write_text("First project\n", encoding="utf-8")
+        other.write_text("Second project\n", encoding="utf-8")
+        self.window.project_files.set_project_root(first)
+        self.window.open_file(source)
+        tab = self.window.current_tab()
+        tab.manager = self.window.create_compile_manager(source)
+        self._finish_success(tab, BuildPurpose.PREVIEW, 1)
+        self.window.toolchain = replace(self.window.toolchain, synctex="synctex")
+        self.window.open_recent_file(other)
+        self.window.editor_tabs.setCurrentWidget(tab.editor)
+        with (patch("app.gui.main_window.pdf_to_source", return_value=SyncPosition(other, 1)),
+              patch.object(self.window, "open_file") as open_file):
+            self.window.sync_pdf_to_source(1, 20, 30)
+            open_file.assert_not_called()
+        self.assertIn("安全", self.window.statusBar().currentMessage())
 
     def test_forward_sync_uses_displayed_preview_without_compiling_or_moving_source(self):
         tab = self._add_document("first\nsecond\n")

@@ -60,14 +60,15 @@ COLOR_SUCCESS = "#2f7d4e"
 COLOR_WARNING = "#a7661b"
 COLOR_ERROR = "#b3261e"
 COLOR_GUTTER = "#f5f5f3"
-COLOR_CURRENT_LINE = "#f1f1ee"
+COLOR_CURRENT_LINE = "#eeeee9"
+COLOR_PDF_CANVAS = "#e7e8e5"
 COLOR_SYNTAX_COMMAND = "#355f87"
 COLOR_SYNTAX_ENVIRONMENT = "#3d6d57"
 COLOR_SYNTAX_REFERENCE = "#8a5727"
 COLOR_SYNTAX_ARGUMENT = "#666b67"
 COLOR_SYNTAX_OPTION = "#6f746f"
-COLOR_SYNTAX_MATH = "#7b526f"
-COLOR_SYNTAX_COMMENT = "#6c716b"
+COLOR_SYNTAX_MATH = "#86426d"
+COLOR_SYNTAX_COMMENT = "#647068"
 
 PRIMARY_ACTION_FOCUS_STYLE = (
     f"QToolButton:enabled:focus {{ border-color: {COLOR_TEXT}; }}"
@@ -185,17 +186,22 @@ def stylesheet(
     fs_page = round(typography.page_title_pt)
     fs_dialog_title = round(15 * metrics.scale)
     fs_mono = round(typography.monospace_pt)
+    fs_stat_value = round(17 * metrics.scale)
     minh_control = metrics.control_height
     minh_compact = metrics.compact_control_height
     minh_row = metrics.row_height
     minh_tab = round(32 * metrics.scale)
     minh_tab_compact = round(26 * metrics.scale)
+    minh_word_stat = round(54 * metrics.scale)
+    minh_word_val = round(28 * metrics.scale)
     icon_large = metrics.large_icon_size
     eng_min_width = round(112 * metrics.scale)
     ui_stack = _qss_font_stack(_ui_font_stack())
     editor_stack = _qss_font_stack(_editor_font_stack())
     heading_stack = _qss_font_stack(_heading_font_stack())
     tab_close_icon = asset_path("icons/close.svg").as_posix()
+    chevron_down_icon = asset_path("icons/chevron-down-muted.svg").as_posix()
+    chevron_up_icon = asset_path("icons/chevron-up-muted.svg").as_posix()
     return f"""
     QMainWindow {{
         background: {COLOR_APP};
@@ -308,8 +314,14 @@ def stylesheet(
         color: {COLOR_SURFACE};
     }}
 
-    QToolBar#mainToolbar, QToolBar#workspaceToolbar {{
+    QToolBar#mainToolbar {{
         padding: 0px;
+        spacing: 3px;
+    }}
+
+    QToolBar#workspaceToolbar {{
+        padding: 0px;
+        background: {COLOR_SURFACE_ALT};
     }}
 
     QLabel#toolbarGroupLabel, QLabel#toolboxSectionLabel {{
@@ -347,6 +359,18 @@ def stylesheet(
         padding: 2px 8px;
     }}
 
+    QPushButton#mathNumbersButton {{
+        background: transparent;
+        border: 1px solid {COLOR_BORDER_SOFT};
+        color: {COLOR_TEXT_MUTED};
+    }}
+
+    QPushButton#mathNumbersButton:hover {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
+        color: {COLOR_TEXT};
+    }}
+
     QPushButton#mathCategoryButton:checked,
     QWidget#submissionCheckPanel QPushButton:checked {{
         background: {COLOR_SELECTED};
@@ -375,11 +399,9 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton,
     QToolButton#consoleToggle,
     QToolButton#workspaceViewButton {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_HOVER});
+        background: transparent;
         color: {COLOR_TEXT};
-        border-color: {COLOR_BORDER_SOFT};
-        border-bottom-color: {COLOR_BORDER};
+        border-color: transparent;
         min-height: {max(0, minh_compact - 8)}px;
         padding: 3px 8px;
         font-size: {fs_toolbar}px;
@@ -389,8 +411,7 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:enabled:hover,
     QToolButton#consoleToggle:enabled:hover,
     QToolButton#workspaceViewButton:enabled:hover {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_PRESSED});
+        background: {COLOR_HOVER};
         border-color: {COLOR_BORDER};
     }}
 
@@ -398,8 +419,7 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:enabled:checked,
     QToolButton#consoleToggle:enabled:checked,
     QToolButton#workspaceViewButton:enabled:checked {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_SELECTED});
+        background: {COLOR_SELECTED};
         color: {COLOR_ACCENT};
         border-color: {COLOR_ACCENT};
     }}
@@ -414,16 +434,14 @@ def stylesheet(
     }}
 
     QToolBar#mainToolbar QToolButton#primaryAction {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_ACCENT}, stop: 1 {COLOR_ACCENT_HOVER});
+        background: {COLOR_ACCENT};
         color: {COLOR_SURFACE};
         border-color: {COLOR_ACCENT_HOVER};
         min-height: {max(0, minh_compact - 8)}px;
     }}
 
     QToolBar#mainToolbar QToolButton#primaryAction:enabled:hover {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_ACCENT_HOVER}, stop: 1 {COLOR_ACCENT_PRESSED});
+        background: {COLOR_ACCENT_HOVER};
         border-color: {COLOR_ACCENT_PRESSED};
     }}
 
@@ -432,9 +450,9 @@ def stylesheet(
     QWidget#workspaceHeader QToolButton:disabled,
     QToolButton#consoleToggle:disabled,
     QToolButton#workspaceViewButton:disabled {{
-        background: {COLOR_SURFACE_ALT};
+        background: transparent;
         color: {COLOR_TEXT_FAINT};
-        border-color: {COLOR_BORDER_SOFT};
+        border-color: transparent;
     }}
 
     QWidget#autoCompileToggle {{ font-size: {fs_toolbar}px; }}
@@ -452,23 +470,27 @@ def stylesheet(
         border-color: {COLOR_ACCENT_HOVER};
     }}
 
-    QTabWidget#sourceTabs QTabBar::tab {{
+    QTabWidget#sourceTabs QTabBar::tab,
+    QWidget#sourceStructurePage QTabBar::tab {{
         min-height: {max(0, minh_control - 10)}px;
         padding: 4px 10px;
     }}
 
-    QTabWidget#sourceTabs QTabBar::close-button {{
+    QTabWidget#sourceTabs QTabBar::close-button,
+    QWidget#sourceStructurePage QTabBar::close-button {{
         image: url("{tab_close_icon}");
         width: {metrics.icon_size}px;
         height: {metrics.icon_size}px;
         border-radius: {RADIUS_SMALL}px;
     }}
 
-    QTabWidget#sourceTabs QTabBar::close-button:hover {{
+    QTabWidget#sourceTabs QTabBar::close-button:hover,
+    QWidget#sourceStructurePage QTabBar::close-button:hover {{
         background: {COLOR_HOVER};
     }}
 
-    QTabWidget#sourceTabs QTabBar::close-button:pressed {{
+    QTabWidget#sourceTabs QTabBar::close-button:pressed,
+    QWidget#sourceStructurePage QTabBar::close-button:pressed {{
         background: {COLOR_PRESSED};
     }}
 
@@ -559,9 +581,9 @@ def stylesheet(
     }}
 
     QLabel#workbenchPanelTitle {{
-        background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
-                                    stop: 0 {COLOR_SURFACE}, stop: 1 {COLOR_SURFACE_ALT});
+        background: {COLOR_SURFACE_ALT};
         color: {COLOR_TEXT_MUTED};
+        font-size: {fs_section}px;
         font-weight: 600;
     }}
 
@@ -591,17 +613,16 @@ def stylesheet(
 
     QWidget#toolboxRail {{
         background: {COLOR_SURFACE_ALT};
-        border-right: 1px solid {COLOR_BORDER_SOFT};
+        border-bottom: 1px solid {COLOR_BORDER_SOFT};
     }}
 
     QToolButton#toolboxNavButton {{
         color: {COLOR_TEXT_MUTED};
         background: transparent;
-        border: 0;
-        border-left: 2px solid transparent;
+        border: 1px solid transparent;
         border-radius: {RADIUS_SMALL}px;
-        padding: 4px 2px;
-        font-size: 10px;
+        padding: 3px 8px;
+        font-size: {typography.body_pt}pt;
         font-weight: 500;
     }}
 
@@ -613,8 +634,15 @@ def stylesheet(
     QToolButton#toolboxNavButton:checked {{
         background: {COLOR_SELECTED};
         color: {COLOR_ACCENT};
-        border-left-color: {COLOR_ACCENT};
         font-weight: 650;
+    }}
+
+    QToolButton#toolboxNavButton:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+
+    QToolButton#toolboxNavButton:focus {{
+        border-color: {COLOR_ACCENT};
     }}
 
     QFrame#toolboxDivider {{
@@ -626,7 +654,13 @@ def stylesheet(
 
     QLabel#panelHint {{
         color: {COLOR_TEXT_FAINT};
-        font-size: 11px;
+        font-size: {fs_caption}px;
+    }}
+
+    QLabel#pdfScopeTitle {{
+        color: {COLOR_TEXT_MUTED};
+        font-size: {fs_section}px;
+        font-weight: 600;
     }}
 
     QLabel#dialogTitle {{
@@ -644,7 +678,7 @@ def stylesheet(
         border-radius: {RADIUS_MEDIUM}px;
         padding: 12px 14px;
         font-family: {ui_stack};
-        font-size: 12px;
+        font-size: {fs_body}px;
     }}
 
     QWidget#welcomePage {{
@@ -656,7 +690,7 @@ def stylesheet(
         border: 0;
     }}
 
-    QWidget#welcomeContent {{
+    QWidget#welcomeContent, QWidget#welcomeCanvas {{
         background: {COLOR_EDITOR};
     }}
 
@@ -665,25 +699,17 @@ def stylesheet(
         border: 0;
     }}
 
-    QLabel#welcomeKicker {{
-        color: {COLOR_TEXT_FAINT};
-        font-size: {fs_caption}px;
-        font-weight: 650;
-        letter-spacing: 1px;
-        text-transform: uppercase;
-    }}
-
     QLabel#welcomeTitle {{
         color: {COLOR_TEXT};
         font-family: {heading_stack};
-        font-size: {fs_page}px;
+        font-size: {round(30 * metrics.scale)}px;
         font-weight: 750;
         letter-spacing: -0.4px;
     }}
 
     QLabel#welcomeSubtitle {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 13px;
+        font-size: {fs_body}px;
     }}
 
     QLabel#welcomeSectionTitle {{
@@ -694,27 +720,54 @@ def stylesheet(
 
     QLabel#welcomeMuted {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 12px;
+        font-size: {fs_caption}px;
     }}
 
     QLabel#welcomeMuted[state="ready"] {{ color: {COLOR_SUCCESS}; }}
     QLabel#welcomeMuted[state="warning"] {{ color: {COLOR_WARNING}; }}
 
     QFrame#welcomeBox {{
-        background: {COLOR_SURFACE};
-        border: 1px solid {COLOR_BORDER_SOFT};
+        background: transparent;
+        border: 0;
+    }}
+
+    QWidget#welcomeEnvironment {{
+        background: {COLOR_SURFACE_ALT};
         border-radius: {RADIUS_MEDIUM}px;
+    }}
+
+    QWidget#welcomeEnvironment QPushButton {{
+        background: transparent;
+        border-color: transparent;
+        min-height: {minh_compact}px;
+        padding: 3px 8px;
+    }}
+
+    QWidget#welcomeEnvironment QPushButton:hover {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
     }}
 
     QPushButton#welcomeRecent {{
         text-align: left;
-        background: transparent;
+        background: {COLOR_SURFACE};
         border-color: transparent;
+        padding: 12px 16px;
     }}
 
     QPushButton#welcomeRecent:hover {{
         background: {COLOR_HOVER};
         border-color: {COLOR_BORDER_SOFT};
+    }}
+
+    QPushButton#welcomeRecent:focus,
+    QWidget#welcomeEnvironment QPushButton:focus {{
+        border-color: {COLOR_ACCENT};
+    }}
+
+    QPushButton#welcomeRecent:pressed,
+    QWidget#welcomeEnvironment QPushButton:pressed {{
+        background: {COLOR_PRESSED};
     }}
 
     QWidget#diagnosticsPanel {{
@@ -724,7 +777,7 @@ def stylesheet(
     QTreeView {{
         background: {COLOR_SURFACE};
         color: {COLOR_TEXT};
-        border: 0;
+        border: 1px solid transparent;
         padding: 5px 4px;
         alternate-background-color: {COLOR_SURFACE_ALT};
         outline: 0;
@@ -737,6 +790,12 @@ def stylesheet(
         selection-background-color: {COLOR_SELECTED};
         selection-color: {COLOR_TEXT};
         outline: 0;
+    }}
+
+    QTreeView:focus,
+    QTableWidget:focus,
+    QListWidget:focus {{
+        border: 1px solid {COLOR_ACCENT};
     }}
 
     QTreeView::item {{
@@ -857,7 +916,7 @@ def stylesheet(
         selection-background-color: #d9dde2;
         selection-color: #111315;
         font-family: {editor_stack};
-        font-size: 11px;
+        font-size: {fs_caption}px;
     }}
 
     QWidget#findReplaceBar,
@@ -1000,6 +1059,59 @@ def stylesheet(
         min-height: {minh_compact}px;
     }}
 
+    QComboBox {{
+        padding: 5px 26px 5px 10px;
+    }}
+
+    QSpinBox,
+    QDoubleSpinBox {{
+        padding: 5px 22px 5px 10px;
+    }}
+
+    QSpinBox::up-button,
+    QDoubleSpinBox::up-button,
+    QSpinBox::down-button,
+    QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        width: 18px;
+        background: transparent;
+        border: 0;
+    }}
+
+    QSpinBox::up-button,
+    QDoubleSpinBox::up-button {{
+        subcontrol-position: top right;
+        margin: 2px 3px 0 0;
+    }}
+
+    QSpinBox::down-button,
+    QDoubleSpinBox::down-button {{
+        subcontrol-position: bottom right;
+        margin: 0 3px 2px 0;
+    }}
+
+    QSpinBox::up-button:hover,
+    QDoubleSpinBox::up-button:hover,
+    QSpinBox::down-button:hover,
+    QDoubleSpinBox::down-button:hover {{
+        background: {COLOR_HOVER};
+        border-radius: 3px;
+    }}
+
+    QSpinBox::up-arrow,
+    QDoubleSpinBox::up-arrow {{
+        image: url("{chevron_up_icon}");
+        width: 10px;
+        height: 10px;
+    }}
+
+    QSpinBox::down-arrow,
+    QDoubleSpinBox::down-arrow {{
+        image: url("{chevron_down_icon}");
+        width: 10px;
+        height: 10px;
+    }}
+
     QLineEdit:focus,
     QSpinBox:focus,
     QDoubleSpinBox:focus,
@@ -1020,8 +1132,17 @@ def stylesheet(
     }}
 
     QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
         border: 0;
-        width: 24px;
+        width: 22px;
+        background: transparent;
+    }}
+
+    QComboBox::down-arrow {{
+        image: url("{chevron_down_icon}");
+        width: 12px;
+        height: 12px;
     }}
 
     QComboBox QAbstractItemView {{
@@ -1050,6 +1171,7 @@ def stylesheet(
 
     QDialog#tableDialog QPushButton,
     QWidget#localBlockEditor QPushButton,
+    QToolBar#writingRibbon QPushButton,
     QWidget#tableOptions QToolButton {{
         min-height: {max(0, minh_compact - 8)}px;
         padding: 3px 10px;
@@ -1057,10 +1179,118 @@ def stylesheet(
     }}
 
     QDialog#tableDialog QLineEdit, QDialog#tableDialog QSpinBox, QDialog#tableDialog QComboBox,
+    QToolBar#writingRibbon QLineEdit, QToolBar#writingRibbon QComboBox,
     QWidget#tableOptions QLineEdit, QWidget#tableOptions QSpinBox, QWidget#tableOptions QComboBox {{
         min-height: {max(0, minh_compact - 8)}px;
-        padding: 3px 8px;
+        padding: 3px 22px 3px 8px;
         border-radius: 6px;
+    }}
+
+    QDialog#tableDialog QLineEdit,
+    QToolBar#writingRibbon QLineEdit,
+    QWidget#tableOptions QLineEdit {{
+        padding: 3px 8px;
+    }}
+
+    QToolBar#writingRibbon, QToolBar#textFormatBar {{
+        padding: 0px;
+        spacing: 2px;
+        border: 0px;
+    }}
+    QToolBar#textFormatBar QToolButton {{
+        min-height: {max(0, minh_compact - 10)}px;
+        padding: 2px 8px;
+    }}
+    QFrame#ribbonDivider {{
+        background: transparent;
+        border: none;
+        border-left: 1px solid {COLOR_BORDER};
+        min-width: 9px;
+        max-width: 9px;
+        margin: 6px 4px;
+    }}
+    QWidget#formatScopeGroup {{
+        background: {COLOR_SURFACE_ALT};
+        border: 1px solid {COLOR_BORDER_SOFT};
+        border-radius: 8px;
+    }}
+    QToolBar#writingRibbon QLabel, QToolBar#writingRibbon QComboBox,
+    QToolBar#writingRibbon QPushButton, QToolBar#writingRibbon QToolButton {{
+        font-family: {ui_stack};
+        font-size: {typography.toolbar_pt}pt;
+    }}
+    QToolBar#writingRibbon QToolButton, QToolBar#writingRibbon QPushButton {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        font-weight: 500;
+    }}
+    QToolBar#writingRibbon QPushButton#formatScopeAction {{
+        background: {COLOR_SURFACE};
+        border: 1px solid {COLOR_BORDER_SOFT};
+        padding: 3px 9px;
+    }}
+    QToolBar#writingRibbon QPushButton#applyFormatButton {{
+        background: {COLOR_SURFACE};
+        border: 1px solid {COLOR_BORDER};
+        font-weight: 600;
+        padding: 3px 10px;
+    }}
+    QToolBar#writingRibbon QPushButton#applyFormatButton[pending="true"] {{
+        background: {COLOR_SELECTED};
+        border-color: {COLOR_ACCENT};
+        color: {COLOR_ACCENT};
+    }}
+    QToolBar#writingRibbon QPushButton#applyFormatButton:disabled,
+    QToolBar#writingRibbon QPushButton#formatScopeAction:disabled {{
+        background: {COLOR_SURFACE_ALT};
+        border-color: {COLOR_BORDER_SOFT};
+        color: {COLOR_TEXT_FAINT};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:hover,
+    QToolBar#writingRibbon QPushButton:enabled:hover {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:pressed,
+    QToolBar#writingRibbon QPushButton:enabled:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:checked {{
+        background: {COLOR_SELECTED};
+        color: {COLOR_ACCENT};
+        border-color: {COLOR_ACCENT};
+    }}
+    QToolBar#writingRibbon QToolButton:enabled:checked:pressed {{
+        background: {COLOR_PRESSED};
+    }}
+    QToolBar#writingRibbon QToolButton:focus,
+    QToolBar#writingRibbon QPushButton:focus {{
+        border-color: {COLOR_ACCENT};
+    }}
+    QComboBox#informationMore {{
+        font-size: {typography.body_pt}pt;
+        padding: 3px 22px 3px 8px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: {COLOR_TEXT_MUTED};
+    }}
+    QComboBox#informationMore[active="true"] {{
+        background: {COLOR_SELECTED};
+        color: {COLOR_ACCENT};
+        font-weight: 650;
+    }}
+    QComboBox#informationMore:hover, QComboBox#informationMore:focus {{
+        background: {COLOR_HOVER};
+        border-color: {COLOR_BORDER};
+        color: {COLOR_TEXT};
+    }}
+    QTabWidget#writingRibbonTabs > QTabBar::tab {{
+        min-height: 0px;
+        padding: 4px 16px;
+        font-size: {typography.toolbar_pt}pt;
+        font-weight: 500;
     }}
 
     QDialog#tableDialog QPushButton#primaryButton {{
@@ -1088,26 +1318,60 @@ def stylesheet(
 
     QLabel#statusPill {{
         color: {COLOR_TEXT_MUTED};
-        background: {COLOR_SURFACE_ALT};
-        border: 1px solid {COLOR_BORDER_SOFT};
-        border-radius: 8px;
-        padding: 4px 9px;
-        margin-left: 3px;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 2px 6px;
+        margin-left: 2px;
     }}
 
     QLabel#statusPill[state="active"] {{
-        color: {COLOR_ACCENT};
-        background: {COLOR_SELECTED};
-        border-color: #f0d9b8;
+        color: {COLOR_TEXT_MUTED};
+        background: {COLOR_SURFACE_ALT};
+        border-color: {COLOR_BORDER_SOFT};
     }}
 
     QLabel#compileTimer[state="active"] {{ color: {COLOR_ACCENT}; }}
     QLabel#compileTimer[state="success"] {{ color: {COLOR_SUCCESS}; }}
     QLabel#compileTimer[state="error"] {{ color: {COLOR_ERROR}; }}
 
+    QFrame#wizardPreviewCard {{
+        background: {COLOR_SURFACE};
+        border: 1px solid {COLOR_BORDER};
+        border-radius: 10px;
+    }}
+
+    QListWidget#wizardTemplateList {{
+        background: {COLOR_SURFACE};
+        border: 1px solid {COLOR_BORDER_SOFT};
+        border-radius: 8px;
+        padding: 4px;
+    }}
+
+    QListWidget#wizardTemplateList::item {{
+        border-radius: 6px;
+        padding: 6px 8px;
+    }}
+
+    QListWidget#wizardTemplateList::item:hover {{
+        background: {COLOR_HOVER};
+    }}
+
+    QListWidget#wizardTemplateList::item:selected {{
+        background: {COLOR_SELECTED};
+        color: {COLOR_TEXT};
+    }}
+
+    QLabel#settingsGroupTitle {{
+        color: {COLOR_TEXT};
+        font-size: {fs_section}px;
+        font-weight: 650;
+        padding: 6px 0 2px 0;
+    }}
+
     QLabel#wordCountMeta {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 12px;
+        font-size: {fs_caption}px;
     }}
 
     QWidget#wordHighlightPanel {{
@@ -1119,7 +1383,7 @@ def stylesheet(
 
     QLabel#wordHighlightLegend {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 11px;
+        font-size: {fs_caption}px;
     }}
 
     QTextBrowser#wordHighlightPreview {{
@@ -1145,22 +1409,31 @@ def stylesheet(
     QWidget#wordStat {{
         background: {COLOR_SURFACE_ALT};
         border: 1px solid {COLOR_BORDER_SOFT};
-        border-radius: {RADIUS_MEDIUM}px;
-        min-height: 68px;
+        border-radius: 8px;
+        min-height: {minh_word_stat}px;
+    }}
+
+    QWidget#wordStat[primary="true"] {{
+        background: {COLOR_SELECTED};
+        border-color: #eed6b5;
     }}
 
     QLabel#wordStatLabel {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 11px;
+        font-size: {fs_caption}px;
         font-weight: 600;
-        min-height: 16px;
+        min-height: 14px;
     }}
 
     QLabel#wordStatValue {{
         color: {COLOR_TEXT};
-        font-size: 19px;
+        font-size: {fs_stat_value}px;
         font-weight: 700;
-        min-height: 28px;
+        min-height: {minh_word_val}px;
+    }}
+
+    QWidget#wordStat[primary="true"] QLabel#wordStatValue {{
+        color: {COLOR_ACCENT};
     }}
 
     QWidget#wordBreakdown {{
@@ -1170,19 +1443,19 @@ def stylesheet(
 
     QLabel#wordBreakdownTitle {{
         color: {COLOR_TEXT};
-        font-size: 12px;
+        font-size: {fs_caption}px;
         font-weight: 650;
     }}
 
     QLabel#wordBreakdownHint {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 11px;
+        font-size: {fs_caption}px;
     }}
 
     QLabel#wordCategoryLabel,
     QLabel#wordCategoryValue {{
         color: {COLOR_TEXT_MUTED};
-        font-size: 11px;
+        font-size: {fs_caption}px;
     }}
 
     QLabel#wordCategoryValue {{

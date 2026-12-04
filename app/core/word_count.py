@@ -141,6 +141,8 @@ FORMATTING_COMMANDS = {
     "texttt",
     "textup",
     "underline",
+    "uline",
+    "sout",
 }
 ACCENT_COMMANDS = {
     "'", "`", '"', "^", "~", ".", "=",
@@ -913,6 +915,8 @@ def _walk_macro(
     category: str,
 ) -> None:
     name = node.macroname
+    if name == "color":
+        return  # A scoped declaration's color model/value are not manuscript text.
     if name in NON_TEXT_COMMANDS:
         if name in BOUNDARY_COMMANDS:
             accum.add_boundary(category)
@@ -930,6 +934,12 @@ def _walk_macro(
         return
     if name == "href":
         _walk_href_args(node, accum, in_document=in_document, category=category)
+        return
+    if name == "textcolor":
+        # Color model and RGB/HTML values are formatting, not manuscript words.
+        groups = [arg for arg in _arg_iter(node) if isinstance(arg, LatexGroupNode)]
+        if groups:
+            _walk(groups[-1].nodelist, accum, in_document=in_document, category=category)
         return
     if name in HEADER_COMMANDS:
         accum.add_boundary(category)

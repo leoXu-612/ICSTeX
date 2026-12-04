@@ -81,11 +81,11 @@ class WorkbenchLayoutMemoryTests(TestCase):
         self.assertIsNone(window.current_tab())
         self.assertTrue(window.toolbox_dock.isHidden())
 
-    def test_files_and_outline_share_visible_project_page_without_recreation(self):
+    def test_files_and_outline_switch_without_recreation(self):
         window = self.window(width=1440)
         navigation = window.toolbox_navigation
         splitter = navigation.project_splitter
-        original = [navigation.widget(index) for index in range(9)]
+        original = [navigation.widget(index) for index in range(navigation.count())]
         signals = []
         navigation.currentChanged.connect(signals.append)
         self.assertEqual(navigation.currentIndex(), 0)
@@ -93,19 +93,20 @@ class WorkbenchLayoutMemoryTests(TestCase):
         self.assertIs(original[1], window.outline_panel)
         self.assertEqual([splitter.widget(i).findChild(QLabel, "workbenchPanelTitle").text() for i in range(2)],
                          ["项目文件", "章节大纲"])
-        for index in (0, 1, 2, 7, 8, 3, 0):
+        for index in (0, 1, 2, 5, 6, 7, 3, 0):
             navigation.setCurrentIndex(index)
             self.drain()
             self.assertEqual(navigation.currentIndex(), index)
             self.assertIs(navigation.currentWidget(), original[index])
             self.assertTrue(navigation.navigationButton(index).isChecked())
-            self.assertEqual([navigation.widget(i) for i in range(9)], original)
-            self.assertEqual(window.tree.isVisible(), index < 2)
-            self.assertEqual(window.outline_panel.isVisible(), index < 2)
+            self.assertEqual([navigation.widget(i) for i in range(navigation.count())], original)
+            self.assertEqual(window.tree.isVisible(), index == 0)
+            self.assertEqual(window.outline_panel.isVisible(), index == 1)
             if index < 2:
                 self.assertIs(navigation.stack.currentWidget(), splitter)
-                self.assertTrue(all(size > 120 for size in splitter.sizes()), splitter.sizes())
-        self.assertEqual(signals, [1, 2, 7, 8, 3, 0])
+                self.assertGreater(splitter.sizes()[index], 120)
+                self.assertEqual(splitter.sizes()[1 - index], 0)
+        self.assertEqual(signals, [1, 2, 5, 6, 7, 3, 0])
         self.assertFalse(window.compile_authorized_roots)
 
     def test_shared_project_page_keyboard_entry_and_titles_fit_narrow_large_scale(self):
@@ -128,6 +129,8 @@ class WorkbenchLayoutMemoryTests(TestCase):
             QTest.keyClick(target, Qt.Key.Key_Backtab)
             self.assertIsNot(self.app.focusWidget(), target)
         for title in navigation.project_splitter.findChildren(QLabel, "workbenchPanelTitle"):
+            if not title.isVisible():
+                continue  # Only the selected information page occupies the dock.
             self.assertTrue(title.visibleRegion().contains(title.rect()), title.text())
             self.assertGreaterEqual(title.width(), title.fontMetrics().horizontalAdvance(title.text()) + 12)
 
@@ -153,7 +156,7 @@ class WorkbenchLayoutMemoryTests(TestCase):
             shown_page = navigation.project_splitter if index < 2 else navigation.widget(index)
             self.assertIs(navigation.stack.currentWidget(), shown_page)
             self.assertTrue(shown_page.isVisible())
-            self.assertEqual([i for i in range(9) if navigation.navigationButton(i).isChecked()], [index])
+            self.assertEqual([i for i in range(navigation.count()) if navigation.navigationButton(i).isChecked()], [index])
             actions.doAction(QAccessibleActionInterface.toggleAction())
             self.drain()
             self.assertTrue(button.isChecked())
@@ -199,13 +202,13 @@ class WorkbenchLayoutMemoryTests(TestCase):
             self.assertEqual(window.outline_panel.table.item(0, 0).text(), "Hidden")
         self.assertFalse(window.compile_authorized_roots)
 
-    def test_project_split_saved_only_after_accepted_close_and_restored(self):
+    def test_information_switch_preserves_legacy_ratio_until_accepted_close(self):
         window = self.window(width=1440)
         splitter = window.toolbox_navigation.project_splitter
         splitter.moveSplitter(round(sum(splitter.sizes()) * 0.64), 1)
         self.drain()
         ratio = window.source_panels._project_ratio
-        self.assertAlmostEqual(ratio, 0.64, delta=0.015)
+        self.assertAlmostEqual(ratio, 0.55)
         self.assertFalse(self.settings.settings.contains("window/project_outline_ratio"))
         window.current_tab().editor.insertPlainText("Unsaved")
         with patch("app.gui.editor_tab_manager.QMessageBox.warning", return_value=QMessageBox.StandardButton.Cancel):
@@ -216,8 +219,9 @@ class WorkbenchLayoutMemoryTests(TestCase):
         self.drain()
         self.assertAlmostEqual(float(self.settings.settings.value("window/project_outline_ratio")), ratio)
         restarted = self.window(width=1440)
-        restored = restarted.toolbox_navigation.project_splitter.sizes()
-        self.assertAlmostEqual(restored[0] / sum(restored), ratio, delta=0.01)
+        self.assertAlmostEqual(restarted.source_panels._project_ratio, ratio)
+        self.assertTrue(restarted.tree.isVisible())
+        self.assertFalse(restarted.outline_panel.isVisible())
 
     def test_project_split_hidden_compact_and_minimum_clamps_preserve_ratio(self):
         window = self.window(width=1440)
@@ -242,7 +246,9 @@ class WorkbenchLayoutMemoryTests(TestCase):
         window.resize(1440, 1000)
         self.drain()
         sizes = splitter.sizes()
-        self.assertAlmostEqual(sizes[0] / sum(sizes), ratio, delta=0.01)
+        self.assertGreater(sizes[0], 0)
+        self.assertEqual(sizes[1], 0)
+        self.assertAlmostEqual(window.source_panels._project_ratio, ratio)
         window.close_tab(window.editor_tabs.currentIndex())
         self.drain()
         self.assertTrue(window.close())
@@ -392,6 +398,10 @@ class WorkbenchLayoutMemoryTests(TestCase):
 
     def test_console_tab_minimum_and_unavailable_preview_do_not_replace_preferences(self):
         window = self.window()
+        # Synthetic 580px page plus the explicit writing ribbon needs more
+        # height than a normal console. Keep testing full content, not clipping.
+        window.resize(window.width(), 1250)
+        self.drain()
         horizontal, console = self.choose_layout(window)
         tall_page = QWidget()
         tall_page.setMinimumHeight(580)

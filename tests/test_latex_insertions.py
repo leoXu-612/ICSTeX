@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from app.core.compiler import BuildPurpose, CompileManager
 from app.core.latex_tools import LaTeXEngine, detect_toolchain
@@ -252,6 +253,17 @@ class LatexInsertionsTests(TestCase):
 
         self.assertEqual(updated_once, updated_twice)
         self.assertEqual(existing_packages(updated_once), {"graphicx"})
+
+    def test_package_checks_do_not_mask_the_large_document_body(self):
+        from app.core.citation_syntax import mask_tex_noncontent
+        preamble = "% \\begin{document}\n\\documentclass{article}\n\\usepackage{xcolor}\n\\begin{document}"
+        source = preamble + "ordinary text " * 100000 + "\\end{document}\n"
+        with patch("app.core.latex_insertions.mask_tex_noncontent", wraps=mask_tex_noncontent) as mask:
+            updated = ensure_packages(source, ("xcolor", "ulem"))
+        self.assertIn(r"\usepackage{ulem}", updated)
+        self.assertEqual(updated.count(r"\usepackage{xcolor}"), 1)
+        self.assertTrue(all(len(call.args[0]) <= len(preamble) for call in mask.call_args_list))
+        self.assertTrue(updated.endswith("ordinary text " * 100000 + "\\end{document}\n"))
 
     def test_ensure_packages_inserts_after_documentclass(self) -> None:
         text = "\\documentclass{article}\n\n\\begin{document}\nHi\n\\end{document}\n"

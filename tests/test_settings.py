@@ -45,6 +45,7 @@ class SettingsTests(TestCase):
                 default_engine=LaTeXEngine.XELATEX,
                 auto_compile=False,
                 fast_preview=False,
+                interactive_preview=True,
                 save_debounce_ms=500,
                 compile_debounce_ms=1500,
                 editor_font_size=16,

@@ -7206,3 +7206,445 @@ runs. The application release tag remains81b1672; no published archive was chang
   untouched. Only macOS arm64/ad-hoc is distributed, no Developer ID/Apple notarization or
   new Windows/Intel build. Earlier Qt/AX/IMK/ctypes/hdiutil warnings remain in the receipts.
   Evidence:~/.codex/visualizations/2026/10/05/icstex-beta5-release/.
+
+## 2026-10-08 — Restore document-owned project scope for SyncTeX
+
+- User reported intermittent failure in both directions and supplied the reverse-navigation
+  safe-project error. Read-only inspection of the identified paper's existing PREVIEW/FINAL
+  SyncTeX records and CLI queries returned valid in-project source paths. The live native UI
+  showed the current paper and a different project's file tree/workspace heading. No student
+  source was saved, compiled, changed or copied into committed evidence by this task.
+- Reproduced with two isolated projects: opening the second then selecting the first left
+  selected_project_scope on the second. Forward navigation rejected the first source; reverse
+  navigation could reject the correct path yet admit a mocked path in the unrelated scope.
+  Initial 2 regression tests failed with 3 assertions, including the separate active-tab reopen
+  path that had cleared scope without emitting currentChanged.
+- Added one optional established-scope field to EditorTab. Project selection and tab opening
+  bind only contained documents; activation/reopening restores the saved scope before existing
+  root/PDF checks. Reuses file-tree/dependency refresh. Restore is separate from explicit scope
+  reassignment so nested projects retain their choices. A new nested-scope test caught an
+  intermediate restore-overwrites-child mistake; corrected before the final gate.
+- Save-As rebinds only after a successful write and before manager creation; failure leaves
+  scope intact. New external diagnostic targets cannot infer a wider scope. No SyncTeX command,
+  parser, symlink/path guard, stale/build/revision rule or compiler implementation was changed.
+- Added 5 tests in existing GUI suites: both PREVIEW/FINAL directions after project switching,
+  foreign-target rejection, uncompiled child/root restoration, reopening the active tab,
+  nested scopes, and Save-As success/failure. Related 44 tests passed in8.523s; compileall and
+  git diff --check passed. Navigation neither moved the original source cursor nor compiled.
+- One isolated Cocoa probe used real pdfLaTeX/SyncTeX in two Chinese-named project directories.
+  After switching back, source line4 mapped to PDF page1 and reverse navigation highlighted
+  line4. Native AX showed the restored project heading/file tree and current preview; screenshot
+  visibly showed the target highlight and rendered PDF. Fixture bytes were unchanged, the
+  second project was not compiled. Scripted native Qt actions are not physical keyboard/mouse
+  acceptance. The owned test window exited normally; installed ICSTeX was only observed.
+- Required full unittest finished once:1995 tests passed434.084s, command436.043s, exit0.
+  Source identities before/after identical: app eb16f5b8a5a579bae8f418384b3247e3adcfbeae13536d3e32d4f5609fd0f501;
+  app+tests 8e62e1cb5e27826a42afa3bc70badfec9205e50a09263954cb3fae8209c7158f.
+  Qt font/offscreen/QPdfLinkModel, Cocoa IMK and other-project/removed-temp dependency logs
+  retained; no zero-warning or performance-gain claim. Existing receipt runner recorded the
+  exact command and untruncated output under the evidence directory.
+- Reused the clean structured-writing worktree on new branch codex/synctex-path-recovery from
+  origin/main644b958; primary dirty checkout/index and all older task branches remain intact.
+  No package build, installation, commit/push, Actions change or website/release deployment.
+  Evidence:~/.codex/visualizations/2026/10/08/icstex-synctex-path-recovery/.
+
+## 2026-10-09 — Common writing formats, paired formula slots and shortcuts
+
+- User requested a coherent set of friendly brackets, text formats and shortcuts. Reused the
+  current effective worktree on codex/writing-format-controls, preserving the uncommitted
+  SyncTeX scope fix from the preceding task. Its independent inherited-synctex.patch and
+  baseline app eb16f5b8…/app+tests8e62e1cb… are retained under this task's evidence root;
+  those inherited changes are not counted as new formatting functionality.
+- New core text-format plans and one GUI controller share QAction instances across the
+  source/local-text toolbar, menu and widget-scoped shortcuts. B/I/U, strike, LaTeX font
+  families, relative sizes, HTML color and text bracket pairs preserve selections or leave
+  an empty fillable position. Exact style layers can toggle off; nearest color/font/size
+  wrappers replace rather than stack. No global typing timer, network or editor framework.
+- Reused guarded source-range edits and one document undo transaction. Plain-block offsets
+  map back to existing escaped source slices, leaving unselected spelling intact. Formatting
+  keeps local editing in the same workspace but in LaTeX form, not a general rich-text editor.
+  Read-only/conflict/preedit, changed color-dialog targets and destroyed windows do not receive
+  old mutations. Formatting shortcuts do not apply to search fields. Table grids and legacy
+  Block JSON do not gain an unverified formatting conversion.
+- xcolor and ulem are added only when required in the current main document; ulem uses normalem.
+  Existing package planning now ignores commented/defined fake declarations while preserving
+  source offsets. Paragraph classification/summary retains the new styles, and Python fallback
+  Word Count ignores color metadata and treats the supported style wrappers transparently.
+  Native TeXcount retains its own segmentation rules; no school-policy equivalence is claimed.
+- Fence extends the existing Group slot for round/square/curly/absolute-value pairs. Reused
+  navigation, selection, undo, painting and source export; added bounded left/right recognition
+  with original delimiter spelling retained. Unsupported/unclosed input remains lossless
+  fallback. Formula drafts still require explicit confirmation; cancel leaves the paper alone.
+- Added shared new/open/save-as/compile/formula/SyncTeX key bindings and text B/I/U, font/size/
+  color and bracket shortcuts. Native tooltips, the built-in tutorial and user guide explain
+  the Mac Command/Option mapping and distinguish document formatting from editor display size.
+- Focused development checks passed (initial74, expanded158; subsequent shortcut/guard/core
+  checks covered their changed scope). These are successive development checks, not summed as
+  a single frozen suite. Final long-preamble repair was checked by35 related tests6.722s and
+  9 focused tests0.020s before the final full gate.
+- Native synthetic Cocoa flow applied formats, confirmed three nested paired brackets and
+  generated one-page FINAL with real XeLaTeX; editor font stayed unchanged. The formula image
+  and independently rendered Poppler PDF were inspected: font/size/color/underline/strike and
+  brackets visible. Initial main-window capture preceded PDF first paint, not a rendering pass.
+  A later UI-only helper expected a manually loaded PDF to survive without a registered build;
+  the existing root guard cleared it and the helper assertion failed. We did not weaken that
+  guard or repeat TeX. CUA separately confirmed the final toolbar and native shortcut labels.
+  The owned helper window closed normally; its post-close AX fetch timed out, process exit0
+  and no remaining probe process confirmed closure, not success of the failed assertion.
+- Before delivery, measured a task-introduced package-planning regression: masking a full
+  1,400,056-character synthetic document took671.68ms median (3 local trials). Interrupted the
+  unfinished first full gate deliberately: exit-2,944.066s, source unchanged, not counted as
+  passing. Limited masking to the true preamble and skipped package work when none is needed.
+  A call-argument regression asserts no document-body scan, including a commented fake begin.
+  Recheck on the same text was0.905/0.289/0.192ms. This repairs our own intermediate regression;
+  it is not a claimed improvement over the original release or a whole-app benchmark.
+- Final compileall passed. Required full unittest discover with verbose output completed:
+  2018 tests passed965.248s; command970.226s, exit0. Before/after identities matched:
+  app f094ba7803823ded8ef6fd2cefae554c50a5d0d7d8ec729ae4bc5f65010267b3;
+  app+tests3e3526e55db932b44686896d764264dd5a1846a9eaf3816e0ecd1cbef97b145e.
+  Qt font/offscreen/QPdfLinkModel, Cocoa AX/IMK and removed-temp dependency logs retained.
+- Final limits: LaTeX font families, not arbitrary system-font installation; single-paragraph
+  operations and supported source syntax, not Word-style rich text. Physical keyboard/IME
+  and Windows acceptance are not inferred from Qt automation. No student document, dependency
+  installation, installed app, Git commit/push, Actions, signing or website/release change.
+  Evidence:~/.codex/visualizations/2026/10/09/icstex-writing-controls/.
+
+## 2026-10-09 - Scoped formatting and horizontal writing tools (partial, not accepted)
+
+- Continued the effective structured-writing worktree and existing branch, preserving
+  previous uncommitted SyncTeX/format controls and the unrelated primary checkout/index.
+  Added source-backed local formatting groups with explicit selection/paragraph/block
+  scope, parameter reopening, shrink/expand and content-preserving removal. Reused the
+  source undo transaction and parser; range metadata follows live content growth.
+- Moved existing insertion/template controls to a top Format/Insert/Templates ribbon.
+  Left project panels retain files/outline, search, assets, history, references, labels
+  and a read-only view of the same log document. Compile notices and programmatic tab
+  switches no longer reveal the console; explicit console actions remain.
+- Core/GUI/structure final targeted56 passed48.112s; explicit-console checks4 passed
+  25.330s; earlier34/39 targeted checks and compileall passed. Fixed initial exception
+  translation and clipped ribbon sizing without lowering the600px normal editor check.
+  The standalone UI combination crashed in PySide QApplication.allWidgets (exit138);
+  removed temporary layout-holder reparenting. Diagnostic UI run completed92 checks
+  without that crash, with11 legacy auto-console assertions, adjusted and narrowly checked.
+- Native synthetic Cocoa checks observed both toolbar rows and local block editing;
+  real compile failure left the console closed. XeLaTeX produced one page. Poppler
+  rendering confirmed only the middle scoped paragraph changes font/size/color, with
+  surrounding text unchanged. The native QPdfView then became unresponsive: native
+  sampling shows repeated scrollbar visibility events. The helper now matches the
+  production DesktopSettingsAware(False) initialization, but this hypothesis is NOT
+  verified as the cause or fix. Cmd-Q did not stop owned test PID12843.
+- Required full gate regression-final was deliberately interrupted(-2,154.783s) to
+  remove a stale error tooltip; no passing claim. regression-frozen was then started
+  with unchanged source. It has not ended: recorded failures include read-only console
+  navigation fixture assumptions, large-font submission layout, and one Qt style-GC
+  error. A host observation showed84MB unused RAM,7.3GB swap used and load near90.
+  Normal SIGINT cancellation of owned runnerPID13174 did not exit it; wrapperPID13150
+  has no final receipt. No full regression success, native PDF response acceptance or
+  overall performance improvement is claimed. Await explicit test-process cleanup
+  permission; do not kill installed/real-document processes or stack further tests.
+- App identity aec8f9f74a417a6896fcfac61abedc627c15e6b146e012170cf4a0424fac4a7b;
+  app+tests75bfe9af36516fb56d22a457fe308be19fda409f997f1bbdf424561cad9a1776.
+  Evidence:~/.codex/visualizations/2026/10/09/icstex-local-format-ribbon/.
+  No student manuscript, installed bundle, version, Git commit/push, Actions, updater
+  feed or website changes. This task is explicitly incomplete pending validation.
+- Subsequent process recheck: nativePID12843 exited143 (exec session35560); no native
+  acceptance inferred and no remaining native test process. BackgroundPID13174 is still
+  running without a final receipt. Do not reuse the retired PID or infer its exit cause.
+
+## 2026-10-14 - Project-local UI design Skills installed
+
+- Rechecked Codex/Agents/Claude global Skill directories and plugin caches with
+  hidden/ignored files and symlink following, plus existing alternative harness Skill
+  locations. Neither ui-ux-pro-max nor impeccable was present. Under the user's
+  conditional authorization, installed only into the effective worktree's .agents/skills.
+- Used the bundled skill-installer with explicit destination and pinned commits:
+  nextlevelbuilder/ui-ux-pro-max-skill at7246805992a42b7bba37d4cac83b01416f0c6c44
+  (.claude/skills/ui-ux-pro-max), and pbakaus/impeccable at
+  2f98774f86bc05563876643db37e6c37c322850f (.agents/skills/impeccable).
+  All73 and62 vendored files respectively matched upstream Git blob hashes.
+  Preserved original licenses and recorded provenance in .agents/skills/SOURCES.json.
+- UI UX Pro Max's Python search returned a matching local keyboard-focus guideline.
+  Verified Impeccable shape/critique metadata and referenced playbooks. Skill4.5.2 uses
+  engine0.1.14 (separate version numbers); downloaded the official darwin-arm64 engine
+  into the Skill's ignored bin directory, verified SHA256
+  abbd69d540532b91e9599c41d3a6127dfbaabae5e24bafd74ff7e2fb18f4f87c against both release
+  metadata and sidecar, and confirmed engine-probe returns impeccable-engine0.1.14.
+- No global Skill/configuration installation, hooks, dependency upgrade, application
+  source edit, application rebuild, installation, push or deployment. Only installation
+  checks ran; this does not resolve or reclassify the prior UI regression/native gaps.
+  Project-scoped discovery applies to this actual worktree, not the old primary checkout.
+
+## 2026-10-14 - Daily-writing UI critique and proposal (approval pending)
+
+- User confirmed sustained daily writing as the primary flow. Read project-local
+  Impeccable shape/critique/operate and UI UX Pro Max instructions; recorded confirmed
+  product context in PRODUCT.md. Kept the existing Python/PySide6 and file/build boundaries.
+- Observed the installed writing workspace without editing/compiling manuscripts;
+  opened one empty window, inspected welcome/new-project, cancelled the form and closed
+  that window. The installed UI and unaccepted candidate source are explicitly distinct.
+  Private observation screenshots remain outside the repository in the local evidence
+  directory, ~/.codex/visualizations/2026/10/14/icstex-ui-design/.
+- Under the existing no-agent brief, disclosed a single-context critique. Assessment A
+  preceded the real detector run. Detector exit0/[] is NOT a Qt pass: it targets HTML/CSS.
+  Archived the critique with eight reviewed heuristics (20/32), three P1 findings and two
+  P2 findings; error recovery/help flows were not exercised or scored. First snapshot,
+  no longitudinal trend or claim of student testing/accessibility certification.
+- Ran UI UX Pro Max design-system search and one narrower retry; the productivity match
+  still returned marketing-page/font details, so these were rejected rather than copied.
+  Applied only relevant keyboard/low-motion/recovery principles alongside existing native
+  tokens. Read Microsoft historical ribbon guidance as structural reference, not as a
+  current macOS standard; Apple pages yielded a JS-only response, not usable evidence.
+- Created docs/ui-design-proposal-2026-10-14.md and locally rendered a synthetic SVG/PNG
+  layout. Visually checked command grouping, explicit scope, PDF search and separate
+  saved/preview/export states. Renderer exit0 with a Qt default-font alias warning;
+  this is artifact rendering only, not an ICSTeX performance test or native acceptance.
+- No application/test source changes, full regression, packaging, install, commit/push,
+  Actions, update feed or website actions. Proposal remains unapproved; prior validation
+  gaps remain. No DESIGN.md or approved direction contract was created.
+
+## 2026-10-14 - Approved daily-writing UI implemented; native acceptance pending unlock
+
+- Continued the effective dirty structured-writing checkout, preserving inherited
+  SyncTeX/format/structure work and the primary checkout/index. Related pre-turn
+  snapshots and all run receipts are under
+  ~/.codex/visualizations/2026/10/14/icstex-ui-implementation/.
+- Reused existing actions/widgets for five task tabs and persistent save/build/export;
+  moved project information to three common tabs plus More, with independent file/
+  outline visibility. Existing templates/export details are secondary Qt popups.
+  Saved, PDF and export-copy states share a permanent status row without sharing truth.
+  Raw logs have one visible location; result panels open only by explicit request.
+- Reused the local-format planner/undo and exposed a readonly range-selection command.
+  Plain styles respect the chosen range, empty selection never becomes global formatting,
+  color stays a draft until Apply, and no parser runs on ordinary selection updates.
+  Reused the existing wrapping layout for large text, theme roles for clearer controls,
+  and active-only compile animation for a short arrival/flow. No new UI/runtime dependency,
+  editor/PDF blur, compiler command, watcher or rendering-queue rewrite.
+- Fixed verified integration issues: QAction visibility incorrectly disabled Stop;
+  legacy Block still needed its shared command toolbar; navigation height was measured
+  before child font updates; a submission result row needed actual viewport chrome.
+  Updated old presentation fixtures for explicit console opening/new command locations,
+  retaining file/undo/root/revision/no-extra-compile protections.
+- Scope/core/workbench group48 passed11.258s; final correction group23 passed9.639s.
+  First full regression2035/633.722s exited1 with11 failures; final full regression
+ 2035/545.991s exited0/OK after fixes. Compileall and diff checks exited0. Frozen app+
+  tests manifest identity was unchanged before/after the final run:
+  b49573d4e8c681caca378f62b1993a2b9bd30fb93b02d7c52518dd642968684c.
+  Offscreen, mocked-QPdf, font-alias and temporary dependency cleanup warnings remain
+  recorded. These checks are not native rendering, accessibility or performance proof.
+- Earlier whole visual-module execution exited133 without a final report. Subsequent
+  targeted runs and both full regressions completed; no unique crash cause is claimed.
+  Another focused run was terminated143 after sampling showed failed-test cleanup
+  waiting in an unsaved synthetic-document dialog. Only the verified owned runner was
+  stopped. All earlier failures, traces and cleanup corrections remain in evidence.
+- Native isolated window confirmed visible top commands/information tabs and preserved
+  selection while Cmd-Shift-P/Down/Return chose “大”. CUA then reported Mac locked at
+  Apply/Compile. Completion of those actions, current PDF pixels, final compact/large-text
+  captures and finish-review/documenter are NOT accepted. Manual unlock was requested;
+  the remaining test process/window is identified in FORCODEX, subject to fresh verification.
+- UI UX Pro Max/Impeccable guided reuse, local scope and bounded checks; no agents were
+  called under the project brief. No installation, packaging, commit/push, Actions,
+  updater-feed or website change. Overall task remains pending native acceptance.
+
+### Native continuation after manual unlock
+
+- Native Apply inserted only the selected paragraph's `\large` group, preserving
+  surrounding source. Formal Compile produced fixture/.latex_build/main.pdf, but
+  the Cocoa GUI then became unresponsive. Sample of the verified owned PID37977
+  shows QPdfView events repeatedly toggling scroll-bar visibility; current PDF
+  pixels/interaction are not accepted. Normal Cmd-Q did not exit the test process.
+- Requested explicit permission to terminate only this isolated test process.
+  While waiting, added a minimal Cocoa-only fixed vertical gutter candidate to
+  PdfPanel._create_pdf_view, preserving zoom and render queues. One mocked-Cocoa
+  policy/recreation test passed (1.487s). This newer source is NOT covered by the
+  prior 2035-test receipt; native proof and the final gate remain outstanding.
+
+## 2026-10-14 - UI native acceptance and final source handoff
+
+- User authorized termination of only the identified hung synthetic native_ui.py.
+  Reverified command/PID before TERM, observed disappearance and exec62234 exit143.
+  No installed app or manuscript was terminated. Subsequent isolated native windows
+  closed normally0, including final session63775; an IMK exit warning is retained.
+- Cocoa fixed vertical scrollbar gutter prevented the reproduced visibility loop
+  in the bounded native run. Real PDF pixels, zoom/FitToWidth, keyword search1/1,
+  stale-to-current after Alpha->Gamma, retained source focus and no forced console
+  were observed. Only a synthetic fixture and separate settings were used. Native
+  evidence does not substitute for Windows, physical compact-window, student trial,
+  accessibility certification or end-to-end performance measurements.
+- Final screenshots exposed a second150% header issue after a simple visibility
+  check had passed. Geometry showed6 logical pixels of corner-toolbar/page overlap.
+  The scale manager's toolbar minimum exceeded the sizeHint used by QTabWidget.
+  Included command height in the tab-bar hint and removed only the embedded toolbar's
+  redundant minimum; child controls still determine size. No global scale rewrite.
+  A no-overlap assertion now accompanies visible controls/source/no-compile checks.
+  Failed local correction attempts are not counted as passes. An in-progress full
+  run was interrupted130 before final corrections; its original log remains.
+- Final formatting GUI module21 tests passed4.436s; the corrected source was then
+  inspected natively at100% and150%, with actual PDF and complete, nonoverlapping rows.
+  Final images native-fixed-wide.png/native-fixed-large.png are2880x1976, inspected
+  after saving. CUA Raise was needed when screenshot backbuffers lagged AX state;
+  stale frames were not accepted, and capture pointer halos are not application UI.
+- Compileall and final full unittest completed0:2037 tests,448.042s,OK. App+tests
+  manifest identity before/after was
+  edd8dcad1a20140f6bbb9a91b20fbc40f791d121b823932468475c1c94d63f36.
+  Final native application digest from bench_pdf_pipeline.source_digest:
+  bc6e1cd8804be3c4ae76bc5f07bc36c61609a1ca956db48bb03bad87dc6b7fc0.
+  Log: ~/.codex/visualizations/2026/10/14/icstex-ui-implementation/regression-release-scope-final.log.
+  That filename does not authorize release. Offscreen, font, mocked PDF, synthetic
+  failure and temporary-directory dependency cleanup messages remain visible.
+- Completed in-thread Impeccable finish review (ship for bounded UI only) and
+  DESIGN.md/design.json from actual Qt tokens/components. Sidecar snippets are
+  labeled documentation translations, not a web runtime. Local selection plus
+  explicit Apply is the minimal range interaction; mixed-attribute indicators,
+  whole-app legacy-style cleanup and global button animation are not claimed done.
+  Current facts/brief/roadmap now match source delivery; proposal remains historical.
+- Preserved inherited SyncTeX/format/structure edits, primary checkout and index.
+  No packaging, install, commit/push, tags, Actions, updater feed, Vercel changes,
+  new dependencies or performance-percent claims. Stop this task at source delivery.
+
+## 2026-10-14 - Authorized local installation of the accepted writing UI
+
+- User requested replacing the installed app, not GitHub/site publication. Used
+  the effective structured-writing tree and preserved its dirty state/index.
+  The installed app was already closed; the saved synthetic source-acceptance
+  window was closed normally0 after verifying its sole fixture tab. No real
+  document or installed process was forcibly terminated.
+- Initial preflight exited1 before tests because README now says Current release
+  while the script still matched Current version. Corrected that one exact-version
+  predicate, without changing application source or removing a version gate.
+  Retained failed receipt. Final preflight exited0:compileall and2037 tests passed,
+  tests1142.762s, command1161.623s. Source identities were unchanged before/after.
+- Built with the existing PyInstaller spec into a fresh local-ui-bc6e1cd880 directory,
+  using the existing verified Beta5 updater runtime. No package installation or
+  dependency upgrade; pip check passed. Build exited0 in24.122s. Public version and
+  sequence remain2.1.0-beta.5/210005, with the same feed/key. This is a local-only
+  rebuild, not a new public release or an online updater acceptance run.
+- Reused artifact verification:219 modules/entry and52 resources match current
+  source, raw optional workers match, no newly missing modules; arm64 and ad-hoc
+  deep/strict signatures pass. Developer ID/notarization were not performed.
+  Application digest bc6e1cd8804be3c4ae76bc5f07bc36c61609a1ca956db48bb03bad87dc6b7fc0;
+  executable3b004d8e2310479554211acb442263e7b68c728252ee9ca2982f3d5b3d04b62f.
+- Under the existing exclusive InstallationLease, staged and verified all bytes,
+  moved old /Applications/ICSTeX.app to
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-ui-bc6e1cd880-20261014.app,
+  then replaced it. All477 files/160 links match the candidate; old backup unchanged.
+  Cold-launched the actual installed path and observed its welcome window; retained
+  settings/recent list, did not open/compile a manuscript or claim a repeated full UI
+  acceptance. Installed executable hash and signature remained correct after launch.
+- Receipts/logs:~/.codex/visualizations/2026/10/14/icstex-ui-local-install/.
+  Full logs retain Qt/offscreen/temporary dependency cleanup warnings. No Git commit,
+  push, tag, Actions, feed, website deployment, system setting change or new public
+  DMG/ZIP. Local application update is complete.
+
+
+## 2026-10-24 — Layout local package, verified backup and installation
+
+- 用户明确授权打包更新本机、保留旧版备份并打开。安装前核对发现上一布局分支
+  使用过时Beta4任务路由；以实际安装Beta5的219个模块/资源匹配结果为准，在独立
+  分支冻结5286117基线并移植欢迎页/主题/PDF画布。保留10月14日写作与格式功能；
+  原主树和structured-writing工作树未改。
+- 85项相关专项通过；完整preflight包含compileall、版本核对与2039项测试，
+  1592.532秒，命令1596.669秒退出0。app、app+tests、资源与打包源码身份全程一致。
+  新构建54.746秒退出0；219个模块/入口、52项资源、原始worker与源码一致，无原安装
+  模块丢失。arm64、ad-hoc deep/strict签名通过，不声称Developer ID或公证。
+- 生成独立日期/源码身份命名ZIP，CRC通过，56707600字节，SHA256
+  bb9138dff94aa14d5222a6bd8431a6b1d4c959fed3619db67feacd78c47c2b46。
+  保留Beta5/210005与原feed/公钥/runtime；不是新公开版本，未改旧公共制品。
+- CUA确认旧窗口在欢迎页无文稿后正常退出。在InstallationLease内将旧包移动到
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-layout-20261024-3b004d8e.app；
+  新包安装于/Applications/ICSTeX.app。477文件与160链接匹配候选，备份逐项保持不变。
+  新执行文件3204acade5119965dd87352753e8846bf9200603f8269a1818bb1ce161eaba35。
+- 从安装路径启动并提到前台；原生AX与截图确认新欢迎页/环境条，最近记录保留。
+  未打开或修改学生文稿；这是启动/外观确认，不扩大为完整原生编辑/编译验收。
+  本地证据在~/.codex/visualizations/2026/10/24/icstex-layout-local-install/。
+  无推送、发布、官网/feed/Actions变更；保留Qt与临时目录诊断。
+
+
+## 2026-10-24 — Restore saved layout before creating the writing ribbon
+
+- 用户报告打开文稿后没有工具栏。真实安装版打开独立toolbar-check.tex复现任务
+  标签被整行命令栏覆盖；干净设置正常，用户窗口状态的隔离副本在Cocoa异常。
+  定因为restoreState在命令栏重设父级后执行，旧QMainWindow布局在后续刷新覆盖
+  子控件几何。修复仅调整TextFormattingController初始化顺序，不清空用户偏好。
+- 回归先失败后通过；48项专项通过。完整preflight含compileall、版本检查与2040项
+  测试全部通过，1105.006秒（命令1112.381秒）、退出0，源码/测试/资源/打包输入不变。
+  app为12f00c677979e198625ae1b2e3946d8ce87b4ac9000da353c5cf8a9e42e3af7e。
+- 构建53.281秒退出0；219模块/入口、52资源和原始worker匹配，无安装模块丢失。
+  arm64/ad-hoc deep/strict通过，保留Beta5/210005与原更新配置，不声称Developer ID或公证。
+- 在确认只有未修改测试文稿后正常退出旧版，使用InstallationLease备份并替换。
+  477文件/160链接一致；旧包保留为
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-toolbar-fix-20261024-3204acad.app。
+  新执行文件21016f7c3020a03f1f6d3d7f2ea1a221268f4ed0e039f395ca4f9bfeb19977a6。
+- 安装路径冷启动、打开测试文稿后原生截图确认五个标签可见；实际点击插入、返回
+  写作成功，窗口已提到前台。测试字节不变，学生文稿未改；不扩大为全原生编译验收。
+  复现证据在同日icstex-toolbar-check，交付收据在icstex-toolbar-fix-20261024。
+  保留原失败及Qt诊断，无推送、公开发布或官网/feed变动。
+
+
+## 2026-11-06 - Offline reference search and verified history differences
+
+- Based on the locally delivered Beta 5 toolbar-fix source, implemented on
+  codex/offline-reference-history-20261106 in the existing isolated worktree.
+- Reused citation_syntax and the bounded citation-health worker for local title,
+  author, year and key search across explicitly loaded project libraries and
+  unsaved BibTeX buffers. Preserved quick-library scope, duplicate origins,
+  incomplete-coverage labels, existing insertion and stale-result guards.
+- Reused registered snapshot ownership/digest checks for a read-only history to
+  current-buffer diff. Preview does not restore, save or compile; preserves view,
+  undo and pending-save behavior. Input bound: 256 Ki characters / 4000 total lines.
+- Review regressions were fixed with tests: concatenated field delimiters,
+  project scope path persistence, narrow-panel metadata visibility, empty-library
+  explanation, and table-to-insert keyboard flow. New controls remain keyboard reachable.
+- Final focused checks: 58 passed. Full offscreen discovery: 2050 passed in
+  503.047s (command 505.328s), exit 0. compileall and diff checks passed.
+  App/tests Python identity before/after:
+  02ae003e267de68e5e6b7864c7593b15b379dd4546046315774a642f2e028c0c.
+- Original explicitly stopped run (wrapper exit -11; cause unestablished) and the
+  subsequent complete run with two GUI failures are retained, not relabelled as
+  passing. Synthetic offscreen screenshots and author self-review are evidence,
+  not native/student acceptance or independent review. Existing Qt/temp-path
+  diagnostics remain.
+- No user manuscripts opened or modified, no network/dependencies added, no
+  packaging/installation/push/release. Evidence:
+  ~/.codex/visualizations/2026/11/06/icstex-offline-reference-history/.
+
+
+## 2026-11-06 - Local installation and native reference/history demonstration
+
+- Explicit user-authorized local package/install from the offline-reference-history branch.
+  Replaced unreachable native QMenu overflow with a standard page selector; retained page
+  instances and logical indices. Intermediate menu variants failed native observation and
+  were not shipped as the final fix. Original/interrupted evidence remains unchanged.
+- Final preflight: 2052 tests passed / 471.887s (command 473.909s), exit 0; all frozen
+  source/assets/packaging identities unchanged. Focused checks: 26 passed.
+- Final package: 221 modules/entry, 52 assets matched; no lost installed modules;
+  arm64/ad-hoc deep/strict checks passed. Beta5/210005/feed/public key unchanged.
+  Versioned ZIP CRC passed; no public upload. Installed executable SHA256:
+  937a19683e9b8406538acdf3c8e91950f2e5e666751907bec22c5b6cc298040a.
+- Lease-protected installation matches candidate across 477 files/160 links. Original backup:
+  ~/Applications/ICSTeX Backups/ICSTeX-2.1.0-beta.5-before-offline-writing-20261106-21016f7c.app.
+  First feature build separately retained as before-menu-fix-20261106-4f214b81.app.
+- Actual installed app opened the independent Public demo through native file-open;
+  interference returned 1/2 entries with correct metadata. History selector and read-only
+  diff showed ten -> twelve measurements and a new uncertainty sentence; left visible.
+  Restore confirmation explicitly cancelled, no save/compile requested. All original demo
+  file digests unchanged; user manuscripts not opened or modified.
+- Recent-project open separately blocked in QFileSystemModel directory enumeration;
+  sampling retained and only the owned synthetic-test instance terminated. Direct native
+  file-open on a Public demo succeeded. No general filesystem fix claimed.
+- Final receipts/logs: ~/.codex/visualizations/2026/11/06/icstex-offline-local-install/menu-fix/.
+  Existing Qt/temp-path diagnostics retained; no Windows/notarization or full PDF claim.
+
+## 2026-12-02 · 可选交互式快速预览的源码交付与配对验证
+
+在共同基线 `5141b06` 的独立分支集成按 root 合并的预览请求、受 latexmk 调度的 XeLaTeX 与
+xdvipdfmx 待命进程，以及有界的相邻页预取。代码提交 `183174e`、`1bc97aa`。后者通过
+compileall 与 2090 项全量测试。在 Antigravity 工作树快照的独立试合并中，116 项相关测试及
+真实 Cocoa 翻页核对通过。两份实际工程的 96 个会话完成，144 组构建一致；稳定十倍目标未达到。
+详见 [实测记录](docs/interactive-preview-validation-2026-12-02.md)。
+
+## 2026-12-02 · 交互式快速预览与 Antigravity 前端正式合并并安装到本机
+
+前端 `d3b8d19` 和快速预览 `4bfa9fc` 的本地合并提交为 `f1b4e40`。最终 preflight 的
+2112 项测试通过，包内源码、资源、arm64 和签名验证通过。旧包备份校验后已原子替换安装；新程序摘要
+为 `63c3e3b3513ef3dbf4b34590b1813e4b273fc01c049ec806e37a752735f352c5`。安装版以独立工程复核正式编译、两次自动预览和两次翻页，
+随后恢复先前打开的文稿。备份位置和取证范围见 [当前状态](docs/PROJECT_STATE.md)。

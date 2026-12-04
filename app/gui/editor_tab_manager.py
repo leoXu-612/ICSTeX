@@ -108,6 +108,11 @@ class EditorTabManager:
         )
 
     def close_at(self, index: int) -> None:
+        tab = self.window.tabs.get(id(self.window.editor_tabs.widget(index)))
+        with self.window.documents.hold_for_close([tab] if tab else []):
+            self._close_at(index)
+
+    def _close_at(self, index: int) -> None:
         window = self.window
         widget = window.editor_tabs.widget(index)
         tab_id = id(widget)
@@ -117,12 +122,8 @@ class EditorTabManager:
             choice = self._ask_unsaved_choice(tab)
             if choice == QMessageBox.StandardButton.Cancel:
                 return
-            if choice == QMessageBox.StandardButton.Save:
-                if tab.path is None:
-                    if not window.save_current_as():
-                        return
-                elif not window.flush_pending_save(tab, compile_after_save=False):
-                    return
+            if choice == QMessageBox.StandardButton.Save and not window.documents.save_for_close(tab):
+                return
         if tab:
             window.documents.cancel_save_timer(tab)
             if tab.manager:
@@ -152,12 +153,13 @@ class EditorTabManager:
         session = self.window.block_session
         pending = session.pause_writes() if session is not None else None
         try:
-            self._handle_close_event(event)
+            with self.window.documents.hold_for_close(self.window.tabs.values(), event) as discarded:
+                self._handle_close_event(event, discarded)
         finally:
             if session is not None:
                 session.resume_writes(pending)
 
-    def _handle_close_event(self, event: QCloseEvent) -> None:
+    def _handle_close_event(self, event: QCloseEvent, discarded: list[EditorTab]) -> None:
         window = self.window
         open_tabs: list[EditorTab] = []
         for index in range(window.editor_tabs.count()):
@@ -172,16 +174,13 @@ class EditorTabManager:
                 if choice == QMessageBox.StandardButton.Cancel:
                     event.ignore()
                     return
-                if choice == QMessageBox.StandardButton.Save:
-                    if tab.path is None:
-                        if not window.save_current_as():
-                            event.ignore()
-                            return
-                    elif not window.flush_pending_save(tab, compile_after_save=False):
-                        event.ignore()
-                        return
+                if choice == QMessageBox.StandardButton.Discard:
+                    discarded.append(tab)
+                if choice == QMessageBox.StandardButton.Save and not window.documents.save_for_close(tab):
+                    event.ignore()
+                    return
             elif tab.path and tab.dirty:
-                if not window.flush_pending_save(tab, compile_after_save=False):
+                if not window.documents.save_for_close(tab):
                     event.ignore()
                     return
 

@@ -77,6 +77,8 @@ class EditorTab:
     save_timer: QTimer | None = None
     recovery_pending: bool = False
     recovery_base: bytes | None = None
+    # The file tree's last selection is not the context of every open tab.
+    project_scope: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -300,3 +300,21 @@ class HistoryTests(TestCase):
             with patch.object(history.os, "open", side_effect=guarded_open):
                 with self.assertRaises(history.HistoryError):
                     read_snapshot(snapshot)
+
+
+class HistoryDifferenceTests(TestCase):
+    def test_direction_unicode_and_missing_final_newline_are_visible(self):
+        from app.core.history import history_difference
+        result = history_difference('原稿\nold', '原稿\nnew\n')
+        self.assertIn('--- history', result)
+        self.assertIn('+++ current', result)
+        self.assertIn('-old\n\\ No newline at end of file', result)
+        self.assertIn('+new', result)
+        self.assertEqual(history_difference('same', 'same'), '')
+        self.assertIn('No newline', history_difference('same', 'same\n'))
+
+    def test_oversized_differences_are_refused_without_truncation(self):
+        from app.core.history import history_difference
+        for before, after in [('a' * 300000, 'b'), ('a\n' * 3000, 'b\n' * 3000)]:
+            with self.assertRaises(ValueError):
+                history_difference(before, after)

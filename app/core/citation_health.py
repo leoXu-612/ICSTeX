@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event
 
 from app.core.citation_syntax import (
-    literal_bib_value, mask_tex_noncontent, parse_bibliography, scan_citation_uses,
+    BibEntry, literal_bib_value, mask_tex_noncontent, parse_bibliography, scan_citation_uses,
 )
 from app.core.project_dependencies import (
     MAX_SOURCE_BYTES, _open_safe_input, read_project_bytes, safe_project_input, static_dependencies,
@@ -53,6 +53,7 @@ class CitationReport:
     complete: bool
     stable: bool
     inputs: tuple[tuple[Path, str, str], ...]  # path, buffer/disk, SHA-256
+    bibliography: tuple[tuple[Path, BibEntry], ...] = ()
 
 
 def check_citations(request: CitationRequest, cancelled: Event | None = None) -> CitationReport:
@@ -185,6 +186,7 @@ def check_citations(request: CitationRequest, cancelled: Event | None = None) ->
                 break
             except OSError:
                 pass
+    bibliography = []
     definitions, uses, relations = {}, {}, {}
     include_all = False
     count = field_count = relation_count = 0
@@ -208,6 +210,7 @@ def check_citations(request: CitationRequest, cancelled: Event | None = None) ->
         for issue in scan.issues:
             add("bib_unparsed", "unknown", "", issue.message, (CitationLocation(path, issue.line),))
         for entry in scan.entries:
+            bibliography.append((path, entry))
             field_count += len(entry.fields)
             location = CitationLocation(path, entry.line)
             definitions.setdefault(entry.key, []).append(location)
@@ -281,4 +284,5 @@ def check_citations(request: CitationRequest, cancelled: Event | None = None) ->
     check_cancel()
     return CitationReport(request.key, digest.hexdigest(), tuple(items),
                           frozenset(watched | observations.keys()), bool(complete), bool(stable),
-                          tuple((path, kind, value) for path, (kind, value) in sorted(observations.items())))
+                          tuple((path, kind, value) for path, (kind, value) in sorted(observations.items())),
+                          tuple(bibliography))

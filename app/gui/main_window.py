@@ -185,6 +185,11 @@ class MainWindow(QMainWindow):
         else:
             # First-use writing layout; saved dock visibility remains the user's choice.
             self.toolbox_dock.show()
+        # Restore legacy toolbar records while the command bar is still docked.
+        # Restoring after it becomes a ribbon corner leaves QMainWindow owning
+        # its geometry too, so a later layout pass covers the task tabs/page.
+        from app.gui.text_formatting import TextFormattingController
+        self.formatting = TextFormattingController(self)
         from app.gui.responsive.block_panels import BlockPanelController
         self.block_panels = BlockPanelController(self)
         from app.gui.responsive.source_panels import SourcePanelController
@@ -434,6 +439,8 @@ class MainWindow(QMainWindow):
         for tab_id, tab in self.tabs.items():
             if tab.path == path:
                 self.editor_tabs.setCurrentIndex(self._index_for_tab_id(tab_id))
+                # Reopening the active tab emits no currentChanged signal.
+                self.project_files.activate_tab_scope(tab)
                 if line:
                     self._jump_to_line(tab.editor, line)
                 return
@@ -634,11 +641,26 @@ class MainWindow(QMainWindow):
                 or self.pdf_panel.current_logical_key != displayed.root_file
                 or previous != displayed
             )
-            self.displayed_pdfs[displayed.root_file] = displayed
             if needs_reload:
+                release = None
+                manager = self.compile_managers.get(displayed.root_file)
+                if manager is not None and displayed.purpose is BuildPurpose.PREVIEW:
+                    release = manager.retain_preview_pdf(displayed.path)
+                    if release is None:
+                        # A newer worker publication won the race with this Qt callback.
+                        self._update_pdf_action_state()
+                        return
                 identity = self.compile.display_identity_for(displayed)
                 options = {"content_identity": identity} if identity is not None else {}
-                self.pdf_panel.load_pdf(displayed.path, logical_key=displayed.root_file, **options)
+                try:
+                    self.pdf_panel.load_pdf(displayed.path, logical_key=displayed.root_file, **options)
+                    if release is not None:
+                        self.pdf_panel.keep_preview_file(displayed.path, release)
+                        release = None
+                finally:
+                    if release is not None:
+                        release()
+            self.displayed_pdfs[displayed.root_file] = displayed
         else:
             if root is not None:
                 self.displayed_pdfs.pop(root, None)
@@ -897,9 +919,12 @@ class MainWindow(QMainWindow):
         # in the main toolbar. Keep the compatibility action/widget alive.
         self.bottom_collapse_button.hide()
         if hasattr(self, "workspace"):
-            if not self.toolBarBreak(self.workspace.toolbar):
-                self.insertToolBarBreak(self.workspace.toolbar)
-            self.workspace.toolbar.setVisible(has_documents or not source_active)
+            self.workspace.toolbar.hide()
+            self.workspace.bar.setVisible(has_documents or not source_active)
+        status_visible = has_documents or not source_active
+        self.status_engine_label.setVisible(status_visible)
+        self.compile_time_label.setVisible(status_visible)
+        self.status_auto_label.setVisible(source_active)
         for action in (
             self.save_action,
             self.save_as_action,
@@ -922,6 +947,8 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "structure"):
             self.structure.sync_view()
+        if hasattr(self, "formatting"):
+            self.formatting.refresh()
 
     def update_welcome_page(self) -> None:
         self.preferences_controller.update_welcome_page()
@@ -969,6 +996,7 @@ class MainWindow(QMainWindow):
 
     def on_current_tab_changed(self, _index: int) -> None:
         tab = self.current_tab()
+        self.project_files.activate_tab_scope(tab)
         self.find_replace_bar.set_editor(tab.editor if tab else None)
         self._sync_pdf_panel_to_active_root()
         self._sync_compile_indicators_to_active_root()
@@ -1252,6 +1280,7 @@ class MainWindow(QMainWindow):
         # Include compatibility callers that construct EditorTab directly.
         if tab.path is not None:
             tab.path = normalize_path(tab.path)
+            self.project_files.remember_tab_scope(tab)
         self.tab_manager.add(tab, title)
 
     def _save_tab(self, tab: EditorTab, path: Path) -> bool:

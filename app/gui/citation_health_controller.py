@@ -76,13 +76,14 @@ class CitationHealthController(QObject):
         return source_check_key(self.window, self._root)
 
     @Slot()
-    def request(self) -> None:
+    def request(self, *, show_report: bool = True) -> None:
         """GUI thread: explicitly enqueue the latest snapshot; never save/compile."""
         if self._closed.is_set():
             return
         window = self.window
         panel = window.references_panel
-        panel.reference_tabs.setCurrentIndex(1)
+        if show_report:
+            panel.reference_tabs.setCurrentIndex(1)
         tab = window.current_tab()
         if window.block_mode_action.isChecked() or tab is None or tab.path is None:
             self._invalidate("请先打开普通 LaTeX 项目的源码入口；Block 来源请使用“来源”页。")
